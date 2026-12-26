@@ -21,9 +21,11 @@ jobs:
           - platform: linux/amd64
             target_triple: x86_64-unknown-linux-musl
             runner: ubuntu-latest
+            extra_cache_from: type=gha,scope=ci-export
           - platform: linux/arm64
             target_triple: aarch64-unknown-linux-musl
             runner: ubuntu-24.04-arm
+            extra_cache_from: ""
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -38,7 +40,9 @@ jobs:
           platforms: ${{ matrix.platform }}
           target: export
           outputs: type=local,dest=dist
-          cache-from: type=gha,scope=release-${{ matrix.target_triple }}
+          cache-from: |
+            type=gha,scope=release-${{ matrix.target_triple }}
+            ${{ matrix.extra_cache_from }}
           cache-to: type=gha,mode=max,scope=release-${{ matrix.target_triple }}
 
       - name: Package release archive
