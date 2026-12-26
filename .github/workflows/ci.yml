@@ -1,0 +1,60 @@
+name: CI
+
+on:
+  pull_request:
+    branches:
+      - main
+  push:
+    branches-ignore:
+      - main
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  test-and-verify:
+    name: Clippy, Tests & Static Binary Smoke Check
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Run clippy and full test suite in Docker (with GHA BuildKit cache)
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          target: test
+          load: false
+          push: false
+          cache-from: type=gha,scope=ci-test
+          cache-to: type=gha,mode=max,scope=ci-test
+
+      - name: Export static musl binary from Docker (with GHA BuildKit cache)
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          target: export
+          outputs: type=local,dest=dist
+          cache-from: type=gha,scope=ci-export
+          cache-to: type=gha,mode=max,scope=ci-export
+
+      - name: Verify static linkage and dogfood ADR lint on native binary
+        run: |
+          chmod +x dist/adrust-mcp
+          file dist/adrust-mcp
+          if ldd dist/adrust-mcp 2>&1 | grep -qvE "not a dynamic executable|statically linked"; then
+            echo "ERROR: binary is not statically linked!"
+            ldd dist/adrust-mcp
+            exit 1
+          fi
+          ./dist/adrust-mcp --version
+          ./dist/adrust-mcp lint
+          ./dist/adrust-mcp check --path crates/adrust-core/src/store.rs

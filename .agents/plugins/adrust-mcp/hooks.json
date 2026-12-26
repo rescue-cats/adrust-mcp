@@ -1,0 +1,38 @@
+{
+  "adrust-mcp": {
+    "PostToolUse": [
+      {
+        "hooks": [
+          {
+            "command": "adrust-mcp hook --agent antigravity --event post-tool",
+            "type": "command"
+          }
+        ],
+        "matcher": "write_file|edit_file"
+      }
+    ],
+    "PreToolUse": [
+      {
+        "hooks": [
+          {
+            "command": "adrust-mcp hook --agent antigravity --event pre-tool",
+            "type": "command"
+          }
+        ],
+        "matcher": "write_file|edit_file"
+      }
+    ],
+    "SessionStart": [
+      {
+        "command": "adrust-mcp hook --agent antigravity --event session-start",
+        "type": "command"
+      }
+    ],
+    "Stop": [
+      {
+        "command": "adrust-mcp hook --agent antigravity --event stop",
+        "type": "command"
+      }
+    ]
+  }
+}

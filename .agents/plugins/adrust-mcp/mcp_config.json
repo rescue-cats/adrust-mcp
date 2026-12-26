@@ -1,0 +1,11 @@
+{
+  "mcpServers": {
+    "adrust-mcp": {
+      "args": [
+        "-c",
+        "ROOT=$(cd ../../.. && pwd) && exec adrust-mcp --root \"$ROOT\" serve"
+      ],
+      "command": "sh"
+    }
+  }
+}
