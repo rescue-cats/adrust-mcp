@@ -1,0 +1,13 @@
+.git
+.gitignore
+target
+dist
+.env
+.env.*
+.DS_Store
+*.log
+.claude
+.gemini
+.codex
+.agents
+.github

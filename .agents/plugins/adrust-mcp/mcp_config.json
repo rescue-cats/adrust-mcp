@@ -1,0 +1,10 @@
+{
+  "mcpServers": {
+    "adrust-mcp": {
+      "args": [
+        "serve"
+      ],
+      "command": "adrust-mcp"
+    }
+  }
+}
