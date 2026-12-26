@@ -73,7 +73,14 @@ mod tests {
         // Verify Antigravity workspace plugin & hooks.json layout (ADR-0008).
         assert!(dir.path().join(".agents/plugins/adrust-mcp/hooks.json").is_file());
         assert!(dir.path().join(".agents/plugins/adrust-mcp/plugin.json").is_file());
-        assert!(dir.path().join(".agents/plugins/adrust-mcp/mcp_config.json").is_file());
+        let agy_mcp_raw = fs::read_to_string(dir.path().join(".agents/plugins/adrust-mcp/mcp_config.json"))
+            .expect("read agy mcp_config");
+        let agy_mcp: serde_json::Value = serde_json::from_str(&agy_mcp_raw).expect("agy mcp json");
+        assert_eq!(agy_mcp["mcpServers"]["adrust-mcp"]["command"], "adrust-mcp");
+        assert_eq!(
+            agy_mcp["mcpServers"]["adrust-mcp"]["args"],
+            serde_json::json!(["serve"])
+        );
 
         uninstall_hooks(dir.path(), &AgentKind::all(), false).expect("uninstall hooks");
         uninstall_mcp(dir.path(), &AgentKind::all(), false).expect("uninstall mcp");

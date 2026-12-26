@@ -47,12 +47,19 @@ DOCKER_BUILDKIT=1 docker build --target test -t adrust-mcp:test .
 DOCKER_BUILDKIT=1 docker build --target export --output dist .
 install -Dm755 dist/adrust-mcp "$HOME/.local/bin/adrust-mcp"
 
-# Configure hooks + MCP server natively (Antigravity, Claude Code, Gemini CLI, Codex)
+# Ensure ~/.local/bin is on your PATH (pick ~/.bashrc or ~/.zshrc for your shell)
+echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.bashrc
+source ~/.bashrc
+
+# Verify installation and configure hooks + MCP server natively
+adrust-mcp --version
 adrust-mcp setup --agent antigravity
 adrust-mcp lint
 adrust-mcp check --diff
 adrust-mcp graph --format mermaid
 ```
+
+> **Note:** If you use Zsh, replace `~/.bashrc` with `~/.zshrc` (or restart your terminal/editor session so your agent CLI inherits the updated `PATH`). Alternatively, pass `--bin "$HOME/.local/bin/adrust-mcp"` to `adrust-mcp setup` to record an explicit binary path.
 
 ### 3. Build & Run as a Minimal Non-Root Container Image
 

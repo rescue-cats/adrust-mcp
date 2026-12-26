@@ -41,7 +41,7 @@ Chosen option: **Add a first-class `antigravity` (alias `agy`) agent adapter to 
 - **Project-level (default — unified workspace plugin):**
   - Manifest: `.agents/plugins/adrust-mcp/plugin.json`.
   - Hooks: `.agents/plugins/adrust-mcp/hooks.json` under top-level named hook `"adrust-mcp"` with a flat `Stop` handler array and grouped `PostToolUse` matcher (`write_file|edit_file`), riding the same plugin discovery and trust path as `mcp_config.json`.
-  - MCP Server: `.agents/plugins/adrust-mcp/mcp_config.json`, resolving the repository root relative to the plugin directory (`cd ../../.. && pwd`) so the configuration is portable and VCS-safe.
+  - MCP Server: `.agents/plugins/adrust-mcp/mcp_config.json`, running `adrust-mcp serve` directly in native/`--bin` modes (relying on upward project-root discovery from `.agents/plugins/adrust-mcp/`) and using `cd ../../.. && pwd` only in `--docker` mode to compute the host bind-mount path, keeping the configuration portable and VCS-safe.
 - **Global (`--global`):**
   - Hooks: `~/.gemini/config/hooks.json` (non-destructively merged under `"adrust-mcp"`).
   - MCP Server: `~/.gemini/config/mcp_config.json` (non-destructively merged under `mcpServers["adrust-mcp"]`).

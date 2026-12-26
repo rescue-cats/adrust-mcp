@@ -153,42 +153,16 @@ impl CommandMode {
     }
 
     pub fn mcp_command_and_args(&self, agent: AgentKind, global: bool) -> (String, Vec<String>) {
-        // Project-level Antigravity plugins live in `.agents/plugins/adrust-mcp/` (3 levels below repo root).
+        // Native/explicit-bin modes auto-discover the workspace root upward from cwd
+        // (including from `.agents/plugins/adrust-mcp/`), so no shell wrapper is needed.
+        // Only Docker mode needs `sh -c` to resolve the host bind-mount path before container start.
         let is_agy_workspace_plugin = agent == AgentKind::Antigravity && !global;
         match self {
-            CommandMode::PathDefault => {
-                if is_agy_workspace_plugin {
-                    (
-                        "sh".to_string(),
-                        vec![
-                            "-c".to_string(),
-                            "ROOT=$(cd ../../.. && pwd) && exec adrust-mcp --root \"$ROOT\" serve"
-                                .to_string(),
-                        ],
-                    )
-                } else {
-                    ("adrust-mcp".to_string(), vec!["serve".to_string()])
-                }
-            }
-            CommandMode::ExplicitBin(bin) => {
-                if is_agy_workspace_plugin {
-                    (
-                        "sh".to_string(),
-                        vec![
-                            "-c".to_string(),
-                            format!(
-                                "ROOT=$(cd ../../.. && pwd) && exec {} --root \"$ROOT\" serve",
-                                shell_quote(&bin.to_string_lossy())
-                            ),
-                        ],
-                    )
-                } else {
-                    (
-                        bin.to_string_lossy().to_string(),
-                        vec!["serve".to_string()],
-                    )
-                }
-            }
+            CommandMode::PathDefault => ("adrust-mcp".to_string(), vec!["serve".to_string()]),
+            CommandMode::ExplicitBin(bin) => (
+                bin.to_string_lossy().to_string(),
+                vec!["serve".to_string()],
+            ),
             CommandMode::DockerImage(image) => {
                 let mount_root = if is_agy_workspace_plugin {
                     "ROOT=$(cd ../../.. && pwd)"

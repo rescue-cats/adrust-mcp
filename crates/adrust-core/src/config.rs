@@ -275,11 +275,13 @@ pub fn load_project_config(root: &Path) -> Result<ProjectConfig, AdrError> {
     Ok(cfg)
 }
 
-/// Discover the nearest project root by walking upward for `adrust.toml` or `.git`.
+/// Discover the nearest project root by walking upward for `adrust.toml`, `.git`,
+/// `.agents/plugins/adrust-mcp`, or `docs/adrs`.
 pub fn discover_project_root(start_dir: &Path) -> PathBuf {
     let abs = fs::canonicalize(start_dir).unwrap_or_else(|_| start_dir.to_path_buf());
     let mut current = abs.as_path();
     let mut git_fallback: Option<PathBuf> = None;
+    let mut marker_fallback: Option<PathBuf> = None;
 
     loop {
         if current.join("adrust.toml").is_file() {
@@ -288,13 +290,19 @@ pub fn discover_project_root(start_dir: &Path) -> PathBuf {
         if git_fallback.is_none() && current.join(".git").exists() {
             git_fallback = Some(current.to_path_buf());
         }
+        if marker_fallback.is_none()
+            && (current.join(".agents").join("plugins").join("adrust-mcp").is_dir()
+                || current.join("docs").join("adrs").is_dir())
+        {
+            marker_fallback = Some(current.to_path_buf());
+        }
         match current.parent() {
             Some(parent) => current = parent,
             None => break,
         }
     }
 
-    git_fallback.unwrap_or(abs)
+    git_fallback.or(marker_fallback).unwrap_or(abs)
 }
 
 pub fn resolve_project(root_hint: &Path, user_config: &UserConfig) -> Result<ResolvedProject, AdrError> {
@@ -380,4 +388,26 @@ pub fn encode_hex(bytes: &[u8]) -> String {
         out.push(HEX[(b & 0x0f) as usize] as char);
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::discover_project_root;
+    use std::fs;
+    use tempfile::TempDir;
+
+    #[test]
+    fn discover_project_root_walks_up_from_antigravity_plugin_dir() {
+        let dir = TempDir::new().expect("tempdir");
+        let root = fs::canonicalize(dir.path()).expect("canonical");
+        let plugin_dir = root.join(".agents").join("plugins").join("adrust-mcp");
+        fs::create_dir_all(&plugin_dir).expect("mkdir plugin");
+
+        // Even with no `adrust.toml` or `.git`, `.agents/plugins/adrust-mcp` resolves repo root.
+        assert_eq!(discover_project_root(&plugin_dir), root);
+
+        // With `adrust.toml`, it still resolves to `root`.
+        fs::write(root.join("adrust.toml"), "[project]\nname = \"demo\"\n").expect("write toml");
+        assert_eq!(discover_project_root(&plugin_dir), root);
+    }
 }
