@@ -1,5 +1,7 @@
 use crate::config::{DeadAppliesToPolicy, ResolvedProject};
-use crate::constraints::{collect_git_changed_paths, glob_matches, validate_glob_pattern};
+use crate::constraints::{
+    adr_matches_path_or_checks, collect_git_changed_paths, glob_matches, validate_glob_pattern,
+};
 use crate::error::AdrError;
 use crate::model::{AdrDocument, AdrStatus, CheckSeverity, FitnessCheck, PatternScope};
 use crate::parser::load_project_adrs;
@@ -387,28 +389,9 @@ fn adr_is_touched_by_diff(
     changed_paths: &[String],
 ) -> bool {
     let adr_rel = repo_relative_path(project, &doc.path);
-    for path in changed_paths {
-        if path == &adr_rel {
-            return true;
-        }
-        if doc
-            .frontmatter
-            .applies_to
-            .iter()
-            .any(|g| glob_matches(g, path))
-        {
-            return true;
-        }
-        for check in &doc.frontmatter.checks {
-            let paths = check.effective_paths(&doc.frontmatter.applies_to);
-            if paths.iter().any(|g| glob_matches(g, path))
-                && !check.exclude().iter().any(|ex| glob_matches(ex, path))
-            {
-                return true;
-            }
-        }
-    }
-    false
+    changed_paths
+        .iter()
+        .any(|path| path == &adr_rel || adr_matches_path_or_checks(doc, path))
 }
 
 #[allow(clippy::too_many_arguments)]

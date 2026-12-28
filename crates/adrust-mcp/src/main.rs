@@ -551,7 +551,7 @@ mod tests {
         fs::create_dir_all(&adr_dir).expect("mkdir adrs");
         fs::write(
             adr_dir.join("0001-no-todo.md"),
-            "---\nid: ADR-0001\ntitle: No Todo\nstatus: accepted\ndate: \"2026-12-28\"\nsummary: Forbid todo macros in src.\napplies_to:\n  - src/**/*.rs\nchecks:\n  - id: no-todo\n    kind: forbid_pattern\n    pattern: 'todo!'\n    message: \"Remove todo! before finishing\"\n---\n\n# No Todo\n\n## Context and Problem Statement\n\nCtx.\n\n## Decision Outcome\n\nDec.\n\n## Consequences\n\nCons.\n",
+            "---\nid: ADR-0001\ntitle: No Todo\nstatus: accepted\ndate: \"2026-12-28\"\nsummary: Forbid todo macros in src.\napplies_to:\n  - src/**/*.rs\nchecks:\n  - id: no-todo\n    kind: forbid_pattern\n    pattern: 'todo!'\n    paths:\n      - src/**/*.rs\n      - crates/**/*.rs\n    exclude:\n      - crates/legacy/**\n    message: \"Remove todo! before finishing\"\n---\n\n# No Todo\n\n## Context and Problem Statement\n\nCtx.\n\n## Decision Outcome\n\nDec.\n\n## Consequences\n\nCons.\n",
         )
         .expect("write adr");
 
@@ -559,7 +559,7 @@ mod tests {
         let project = resolve_project(dir.path(), &user_cfg).expect("resolve");
         clear_hook_state(&project);
 
-        // PreToolUse reminder includes declarative check summary.
+        // PreToolUse reminder includes declarative check summary for applies_to path.
         let pre_payload = serde_json::json!({
             "conversationId": "conv-verify",
             "toolCall": {
@@ -580,6 +580,53 @@ mod tests {
         let pre_json: serde_json::Value = serde_json::from_str(&pre.stdout_json).expect("pre json");
         let pre_reason = pre_json["reason"].as_str().expect("reason");
         assert!(pre_reason.contains("no-todo"), "pre reminder:\n{}", pre_reason);
+
+        // PreToolUse also fires on a path outside applies_to that matches a check's `paths` (boundary enforcement).
+        let pre_boundary_payload = serde_json::json!({
+            "conversationId": "conv-boundary",
+            "toolCall": {
+                "name": "edit_file",
+                "args": { "Path": dir.path().join("crates/api/handler.rs").to_string_lossy() }
+            }
+        })
+        .to_string();
+        let pre_boundary = run_hook(
+            AgentKind::Antigravity,
+            HookEvent::PreTool,
+            &project,
+            &user_cfg,
+            false,
+            &pre_boundary_payload,
+        )
+        .expect("pre boundary");
+        let boundary_json: serde_json::Value =
+            serde_json::from_str(&pre_boundary.stdout_json).expect("boundary json");
+        assert!(
+            boundary_json["reason"]
+                .as_str()
+                .expect("boundary reason")
+                .contains("no-todo")
+        );
+
+        // Excluded check path outside applies_to stays silent.
+        let pre_excluded_payload = serde_json::json!({
+            "conversationId": "conv-excluded",
+            "toolCall": {
+                "name": "edit_file",
+                "args": { "Path": dir.path().join("crates/legacy/old.rs").to_string_lossy() }
+            }
+        })
+        .to_string();
+        let pre_excluded = run_hook(
+            AgentKind::Antigravity,
+            HookEvent::PreTool,
+            &project,
+            &user_cfg,
+            false,
+            &pre_excluded_payload,
+        )
+        .expect("pre excluded");
+        assert_eq!(pre_excluded.stdout_json, "{}");
 
         // Stop hook blocks Antigravity with exit 0 + decision="continue" and Claude with exit 2 + decision="block".
         let stop_agy = run_hook(
@@ -775,5 +822,25 @@ mod tests {
             serde_json::from_str(&dirty_stop.stdout_json).expect("dirty json");
         assert_eq!(dirty_json["decision"], "continue");
         assert!(dirty_json["reason"].as_str().expect("reason").contains("ADR-0001/no-bad-call"));
+
+        // 6. Clean diff_only verify_adrs omits changed_paths in compact MCP JSON.
+        fs::write(root.join("src/clean.rs"), "pub fn ok() -> i32 { 2 }\n").expect("clean edit");
+        let r_clean_diff = rt
+            .block_on(server.call_tool_for_test(
+                "verify_adrs",
+                json_args(serde_json::json!({
+                    "ids": ["ADR-0002"],
+                    "diff_only": true
+                })),
+            ))
+            .expect("verify_adrs clean diff");
+        let v_clean_diff: serde_json::Value =
+            serde_json::from_str(&extract_text(&r_clean_diff)).expect("clean diff json");
+        assert_eq!(v_clean_diff["error_count"], 0);
+        assert!(
+            v_clean_diff.get("changed_paths").is_none(),
+            "expected changed_paths omitted on clean pass, got: {}",
+            v_clean_diff
+        );
     }
 }

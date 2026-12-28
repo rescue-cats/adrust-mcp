@@ -338,7 +338,7 @@ pub fn render_madr_template(naming: &NamingConfig) -> String {
     let sample_id = AdrId::format_id(&naming.id_prefix, 1, naming.id_padding);
     let today = NaiveDate::today_utc().format_iso();
     format!(
-        "---\nid: {id}\ntitle: Short Descriptive Title\nstatus: proposed\ndate: \"{today}\"\ndeciders:\n  - Team Name\ntags:\n  - architecture\n---\n\n# Short Descriptive Title\n\n## Context and Problem Statement\n\nTODO: Describe the context and problem statement.\n\n## Considered Options\n\n- Option 1\n- Option 2\n\n## Decision Outcome\n\nTODO: Chosen option and justification.\n\n## Consequences\n\n### Positive\n\n- TODO\n\n### Negative\n\n- TODO\n",
+        "---\nid: {id}\ntitle: Short Descriptive Title\nstatus: proposed\ndate: \"{today}\"\nsummary: One-line summary of the decision and invariant.\napplies_to:\n  - src/**\n# checks:\n#   - id: example-rule\n#     kind: forbid_pattern # forbid_pattern | require_pattern | forbid_files | require_files\n#     pattern: \"FORBIDDEN_API\"\n#     paths:\n#       - src/**\n#     exclude:\n#       - src/legacy/**\n#     message: Explain the architectural invariant.\ndeciders:\n  - Team Name\ntags:\n  - architecture\n---\n\n# Short Descriptive Title\n\n## Context and Problem Statement\n\nTODO: Describe the context and problem statement.\n\n## Considered Options\n\n- Option 1\n- Option 2\n\n## Decision Outcome\n\nTODO: Chosen option and justification.\n\n## Consequences\n\n### Positive\n\n- TODO\n\n### Negative\n\n- TODO\n",
         id = sample_id,
         today = today
     )

@@ -248,6 +248,22 @@ pub fn adr_matches_path(doc: &AdrDocument, repo_rel_path: &str) -> bool {
         .any(|glob| glob_matches(glob, repo_rel_path))
 }
 
+/// Return true if `repo_rel_path` matches any declarative fitness check's `paths`
+/// (defaulting to `applies_to`) and is not excluded by that check's `exclude` globs (ADR-0011).
+pub fn adr_check_matches_path(doc: &AdrDocument, repo_rel_path: &str) -> bool {
+    doc.frontmatter.checks.iter().any(|check| {
+        let paths = check.effective_paths(&doc.frontmatter.applies_to);
+        paths.iter().any(|g| glob_matches(g, repo_rel_path))
+            && !check.exclude().iter().any(|ex| glob_matches(ex, repo_rel_path))
+    })
+}
+
+/// Return true if `repo_rel_path` matches either the ADR's `applies_to` globs or any of its
+/// declarative check `paths` (minus `exclude`) (ADR-0010, ADR-0011).
+pub fn adr_matches_path_or_checks(doc: &AdrDocument, repo_rel_path: &str) -> bool {
+    adr_matches_path(doc, repo_rel_path) || adr_check_matches_path(doc, repo_rel_path)
+}
+
 /// Return ultra-compact active (`accepted`) ADR constraints, optionally filtered by `paths` and/or `tags`.
 pub fn get_active_constraints(
     docs: &[AdrDocument],
@@ -420,14 +436,21 @@ pub fn check_relevant_adrs_for_paths(
 
     let mut matches: BTreeMap<String, (BTreeSet<String>, BTreeSet<String>)> = BTreeMap::new();
 
-    // 1. Exact `applies_to` glob matches.
+    // 1. Exact `applies_to` and declarative `checks` path glob matches.
     for doc in docs_by_id.values() {
         for path in changed_paths {
-            if adr_matches_path(doc, path) {
+            let hit_applies = adr_matches_path(doc, path);
+            let hit_checks = adr_check_matches_path(doc, path);
+            if hit_applies || hit_checks {
                 let entry = matches
                     .entry(doc.frontmatter.id.clone())
                     .or_insert_with(|| (BTreeSet::new(), BTreeSet::new()));
-                entry.0.insert("applies_to".to_string());
+                if hit_applies {
+                    entry.0.insert("applies_to".to_string());
+                }
+                if hit_checks {
+                    entry.0.insert("checks".to_string());
+                }
                 entry.1.insert(path.clone());
             }
         }

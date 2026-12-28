@@ -11,7 +11,7 @@ Architecture decisions for this repository are dogfooded in [docs/adrs/](docs/ad
    - **Declarative Architectural Fitness Checks & Hard CI Gate (`adrust-mcp verify` / MCP `verify_adrs`):** Enforces zero-shell-execution `forbid_pattern`, `require_pattern` (`any_file` | `all_files`), `forbid_files`, and `require_files` invariants declared in ADR frontmatter alongside dead `applies_to` glob detection (respecting `.gitignore`, supporting inline `adrust-allow: ADR-XXXX[/check-id]` suppressions, ADR-scoped `--diff`, and `human|json|sarif` CI output).
    - **Proactive Anti-Drift Hooks:**
      - `SessionStart`: injects a strictly token-capped brief (`session_start_max_chars = 1500`) of active accepted ADRs for planning-time awareness.
-     - `PreToolUse` / `BeforeTool`: non-blocking Just-in-Time reminders (including active declarative check summaries) when editing code matching an accepted ADR's `applies_to` glob, debounced per session with automatic re-reminder every 15 tool calls to defeat long-session context rot.
+     - `PreToolUse` / `BeforeTool`: non-blocking Just-in-Time reminders (including active declarative check summaries) when editing code matching an accepted ADR's `applies_to` glob or any declarative check's `paths` (minus `exclude`), debounced per session with automatic re-reminder every 15 tool calls to defeat long-session context rot.
      - `PostToolUse` / `AfterTool` + blocking `Stop` / `AfterAgent`: fail-closed ADR validation catching uncommitted edits, unpushed commits, session-touched ADRs, and opt-in `verify_on_stop = true` fitness verification with zero loop auto-allow.
    - **Diff-Aware Discovery:** `adrust-mcp check --diff` and MCP `get_relevant_adrs_for_diff` deterministically match changed git paths against accepted ADRs via `applies_to` globs + SQLite FTS5.
 2. **Token Economy Without Losing Quality**
@@ -44,6 +44,44 @@ Auditing 60 ADRs (254 KB; 48 `accepted`, 6 `superseded`, 6 `proposed`; 136 decla
 | **Cache read tokens** | 283,182 | 148,724 | **26,371** | **-90.7%** | **-82.3%** |
 | **Total tokens (`in + out`)** | **80,797** | **44,201** | **23,016** | **-71.5%** | **-47.9%** |
 | **Total context (`in + cache`)** | 359,394 | 185,910 | **46,638** | **-87.0%** | **-74.9%** |
+
+---
+
+## Declarative Architectural Fitness Checks (`checks:`)
+
+Attach zero-shell-execution invariants directly to any ADR's YAML frontmatter (`forbid_pattern`, `require_pattern`, `forbid_files`, `require_files`). Each check defaults to the ADR's `applies_to` globs, or can enforce repo-wide boundaries via its own `paths` + `exclude`:
+
+```yaml
+---
+id: ADR-0004
+title: Isolate Database Access Behind Repository Layer
+status: accepted
+date: "2026-12-28"
+summary: All SQL access must stay inside crates/db; other crates call repository traits.
+applies_to:
+  - crates/db/**
+checks:
+  - id: no-raw-sql-outside-db
+    kind: forbid_pattern
+    pattern: "sqlx::query|rusqlite::Connection"
+    paths:
+      - crates/**/*.rs
+    exclude:
+      - crates/db/**
+    allow_inline_ignore: false
+    message: Use repository traits instead of direct SQL outside crates/db.
+---
+```
+
+Enable fail-closed agent enforcement in [adrust.toml](adrust.toml):
+
+```toml
+[hooks]
+verify_on_stop = true
+
+[verify]
+dead_applies_to = "error"
+```
 
 ---
 
@@ -83,8 +121,9 @@ adrust-mcp graph --format mermaid
 ```bash
 DOCKER_BUILDKIT=1 docker build --target runtime -t adrust-mcp:latest .
 
-# Lint ADRs
+# Lint ADRs & enforce declarative fitness checks
 docker run --rm -u "$(id -u):$(id -g)" -v "$PWD:/workspace" -w /workspace adrust-mcp:latest lint
+docker run --rm -u "$(id -u):$(id -g)" -v "$PWD:/workspace" -w /workspace adrust-mcp:latest verify --deny-warnings
 
 # Check active ADRs relevant to changed paths
 mkdir -p "$HOME/.cache/adrust"

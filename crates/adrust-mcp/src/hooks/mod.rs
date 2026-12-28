@@ -2,7 +2,7 @@ use adrust_core::config::{
     ResolvedProject, UserConfig, cache_root_dir, project_hash_prefix,
 };
 use adrust_core::constraints::{
-    adr_matches_path, collect_git_changed_paths, format_session_start_brief,
+    adr_matches_path_or_checks, collect_git_changed_paths, format_session_start_brief,
 };
 use adrust_core::error::AdrError;
 use adrust_core::linter::lint_project;
@@ -471,7 +471,7 @@ fn run_pre_tool_hook(
         if doc.frontmatter.status != AdrStatus::Accepted {
             continue;
         }
-        if !adr_matches_path(doc, &rel_path) {
+        if !adr_matches_path_or_checks(doc, &rel_path) {
             continue;
         }
         let should_remind = match session.last_reminded.get(&doc.frontmatter.id) {
