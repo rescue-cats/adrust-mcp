@@ -3,10 +3,18 @@ id: ADR-0005
 title: MCP Server Surface and Atomic Authoring Tools
 status: accepted
 date: "2026-12-25"
+updated: "2026-12-28"
 summary: Expose MCP Tools, Resources, and Prompts on rmcp 3.17+ over stdio and loopback-only --http with --read-only mode and atomic temp+rename multi-file authoring.
 applies_to:
   - crates/adrust-core/src/author.rs
   - crates/adrust-mcp/src/mcp/**
+checks:
+  - id: atomic-temp-file-writes
+    kind: require_pattern
+    pattern: "NamedTempFile"
+    paths:
+      - crates/adrust-core/src/author.rs
+    message: "ADR authoring must persist changes atomically via same-directory NamedTempFile + rename (ADR-0005)"
 deciders:
   - adrust-mcp maintainers
 tags:

@@ -1,10 +1,12 @@
 use adrust_core::author::{CreateAdrRequest, create_adr, link_adrs, update_adr_status};
 use adrust_core::config::{UserConfig, resolve_project};
+use adrust_core::fixer::fix_project;
 use adrust_core::graph::{AdrGraph, EdgeKind};
 use adrust_core::linter::{Severity, lint_project};
-use adrust_core::model::AdrStatus;
+use adrust_core::model::{AdrStatus, CheckSeverity, FitnessCheck, PatternScope};
 use adrust_core::parser::load_project_adrs;
 use adrust_core::store::{ProjectStore, SearchFilter};
+use adrust_core::verify::{VerifyOptions, verify_project};
 use std::fs;
 use tempfile::TempDir;
 
@@ -249,4 +251,157 @@ fn rejects_adr_dir_escape_and_symlink_escape() {
         )
         .is_err()
     );
+}
+
+#[test]
+fn create_adr_and_fixer_roundtrip_declarative_checks_and_verify_sarif() {
+    let dir = TempDir::new().expect("tempdir");
+    let root = dir.path();
+    fs::create_dir_all(root.join("src")).expect("mkdir src");
+    fs::write(root.join("src/main.rs"), "fn main() { println!(\"hi\"); }\n").expect("write src");
+
+    let user_cfg = UserConfig::default();
+    let project = resolve_project(root, &user_cfg).expect("resolve");
+
+    let created = create_adr(
+        &project,
+        &user_cfg,
+        None,
+        &CreateAdrRequest {
+            title: "No Panics In Main".to_string(),
+            status: Some(AdrStatus::Accepted),
+            summary: Some("Forbid panic! calls in src/main.rs.".to_string()),
+            applies_to: vec!["src/**/*.rs".to_string()],
+            checks: vec![
+                FitnessCheck::ForbidPattern {
+                    id: Some("no-panic".to_string()),
+                    pattern: r"\bpanic!\(".to_string(),
+                    paths: Vec::new(),
+                    exclude: Vec::new(),
+                    message: Some("Do not panic in production code".to_string()),
+                    severity: CheckSeverity::Error,
+                    allow_empty: false,
+                    allow_inline_ignore: false,
+                },
+                FitnessCheck::RequirePattern {
+                    id: Some("has-main".to_string()),
+                    pattern: r"^fn\s+main\(".to_string(),
+                    paths: vec!["src/main.rs".to_string()],
+                    exclude: Vec::new(),
+                    message: Some("Must define fn main()".to_string()),
+                    severity: CheckSeverity::Error,
+                    scope: PatternScope::AllFiles,
+                },
+            ],
+            deciders: vec!["Maintainers".to_string()],
+            tags: vec!["reliability".to_string()],
+            context: Some("Panics crash the server.".to_string()),
+            considered_options: vec!["Return Result".to_string(), "Panic".to_string()],
+            decision: Some("Forbid panic! in src.".to_string()),
+            consequences_positive: vec!["Graceful errors".to_string()],
+            consequences_negative: vec!["Explicit error handling".to_string()],
+            ..CreateAdrRequest::default()
+        },
+    )
+    .expect("create adr with checks");
+    assert_eq!(created.adr_id, "ADR-0001");
+
+    // Round-trip through fixer and verify checks are preserved intact.
+    fix_project(&project).expect("fix");
+    let loaded = load_project_adrs(&project).expect("load");
+    assert_eq!(loaded.documents[0].frontmatter.checks.len(), 2);
+
+    // Passes cleanly on clean main.rs.
+    let ok_report = verify_project(&project, &VerifyOptions::default()).expect("verify ok");
+    assert_eq!(ok_report.error_count, 0, "ok:\n{}", ok_report.format_human());
+    assert_eq!(ok_report.warning_count, 0);
+
+    // Introduce panic! -> verify catches it and emits valid SARIF with ruleId ADR-0001/no-panic.
+    fs::write(root.join("src/main.rs"), "fn main() { panic!(\"boom\"); }\n").expect("write panic");
+    let fail_report = verify_project(&project, &VerifyOptions::default()).expect("verify fail");
+    assert_eq!(fail_report.error_count, 1);
+    let sarif: serde_json::Value =
+        serde_json::from_str(&fail_report.format_sarif()).expect("valid sarif");
+    assert_eq!(sarif["version"], "2.1.0");
+    assert_eq!(sarif["runs"][0]["results"][0]["ruleId"], "ADR-0001/no-panic");
+}
+
+#[test]
+fn scale_benchmark_60_adrs_1000_files_full_and_diff_verify() {
+    use std::time::Instant;
+
+    let dir = TempDir::new().expect("tempdir");
+    let root = dir.path();
+
+    // Seed 1,000 source files across 20 services (50 files each) plus .gitignore + ignored artifacts.
+    fs::write(root.join(".gitignore"), "build_cache/\n").expect("gitignore");
+    fs::create_dir_all(root.join("build_cache")).expect("cache dir");
+    fs::write(root.join("build_cache/junk.rs"), "forbidden_token!();\n").expect("junk");
+
+    for svc in 0..20usize {
+        let svc_dir = root.join(format!("services/svc-{:02}/src", svc));
+        fs::create_dir_all(&svc_dir).expect("mkdir svc");
+        fs::write(
+            root.join(format!("services/svc-{:02}/Cargo.toml", svc)),
+            format!("[package]\nname = \"svc-{:02}\"\nedition = \"2024\"\n", svc),
+        )
+        .expect("cargo");
+        for f in 0..50usize {
+            let body = format!(
+                "// Copyright 2026\npub fn handler_{}_{}() -> usize {{ {} + {} }}\n",
+                svc, f, svc, f
+            );
+            fs::write(svc_dir.join(format!("mod_{:02}.rs", f)), body).expect("write mod");
+        }
+    }
+
+    // Seed 60 accepted ADRs (3 per service) with applies_to + forbid_pattern + require_pattern + require_files.
+    let adr_dir = root.join("docs/adrs");
+    fs::create_dir_all(&adr_dir).expect("mkdir adrs");
+    for i in 1..=60usize {
+        let svc = (i - 1) % 20;
+        let content = format!(
+            "---\nid: ADR-{i:04}\ntitle: Service {svc:02} Rule {i}\nstatus: accepted\ndate: \"2026-12-28\"\nsummary: Enforce coding invariants for svc-{svc:02}.\napplies_to:\n  - services/svc-{svc:02}/src/**/*.rs\nchecks:\n  - id: no-forbidden-token\n    kind: forbid_pattern\n    pattern: \"forbidden_token!\"\n  - id: require-copyright\n    kind: require_pattern\n    pattern: \"^// Copyright 2026\"\n    scope: all_files\n  - id: require-manifest\n    kind: require_files\n    paths:\n      - services/svc-{svc:02}/Cargo.toml\ndeciders:\n  - Architecture Board\ntags:\n  - scale-test\n---\n\n# Service {svc:02} Rule {i}\n\n## Context and Problem Statement\n\nScale context for svc-{svc:02}.\n\n## Decision Outcome\n\nEnforce invariants across svc-{svc:02}.\n\n## Consequences\n\nDeterministic verification.\n"
+        );
+        fs::write(adr_dir.join(format!("{:04}-svc-{:02}-rule-{}.md", i, svc, i)), content)
+            .expect("write adr");
+    }
+
+    let user_cfg = UserConfig::default();
+    let project = resolve_project(root, &user_cfg).expect("resolve");
+
+    // 1. Full-repo verify: 60 ADRs, 240 checks (60 dead_applies_to + 180 declarative checks) over 1,020+ files.
+    let t_full = Instant::now();
+    let full = verify_project(&project, &VerifyOptions::default()).expect("full verify");
+    let full_ms = t_full.elapsed().as_millis();
+
+    assert_eq!(full.error_count, 0, "full:\n{}", full.format_human());
+    assert_eq!(full.warning_count, 0);
+    assert_eq!(full.adrs_checked, 60);
+    assert_eq!(full.checks_evaluated, 240);
+
+    // 2. Diff-scoped verify touching 1 file in svc-03 -> evaluates only the 3 ADRs governing svc-03.
+    let t_diff = Instant::now();
+    let diff = verify_project(
+        &project,
+        &VerifyOptions {
+            diff_only: true,
+            changed_paths: Some(vec!["services/svc-03/src/mod_12.rs".to_string()]),
+            ..VerifyOptions::default()
+        },
+    )
+    .expect("diff verify");
+    let diff_ms = t_diff.elapsed().as_millis();
+
+    assert_eq!(diff.error_count, 0);
+    assert_eq!(diff.adrs_checked, 3);
+    assert_eq!(diff.checks_evaluated, 12);
+
+    eprintln!(
+        "[bench] 60 ADRs x 1000 files: full_verify={}ms (240 checks), diff_verify={}ms (12 checks)",
+        full_ms, diff_ms
+    );
+    // Generous debug-build guardrails to catch accidental O(N^2) regressions.
+    assert!(full_ms < 10_000, "full verify regressed: {}ms", full_ms);
+    assert!(diff_ms < 5_000, "diff verify regressed: {}ms", diff_ms);
 }

@@ -2,7 +2,10 @@ use crate::config::{NamingConfig, ResolvedProject, UserConfig};
 use crate::error::AdrError;
 use crate::graph::EdgeKind;
 use crate::linter::{LintReport, lint_project};
-use crate::model::{AdrDocument, AdrId, AdrStatus, Frontmatter, NaiveDate, slugify};
+use crate::model::{
+    AdrDocument, AdrId, AdrStatus, CheckSeverity, FitnessCheck, Frontmatter, NaiveDate,
+    PatternScope, slugify,
+};
 use crate::parser::load_project_adrs;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -147,6 +150,7 @@ pub fn render_frontmatter_yaml(fm: &Frontmatter) -> String {
         out.push_str(&format!("summary: {}\n", yaml_scalar(summary)));
     }
     write_yaml_list(&mut out, "applies_to", &fm.applies_to);
+    write_yaml_checks(&mut out, &fm.checks);
     write_yaml_list(&mut out, "deciders", &fm.deciders);
     write_yaml_list(&mut out, "tags", &fm.tags);
     write_yaml_list(&mut out, "supersedes", &fm.supersedes);
@@ -184,6 +188,122 @@ fn write_yaml_list(out: &mut String, key: &str, items: &[String]) {
     }
 }
 
+fn write_yaml_indented_list(out: &mut String, key: &str, items: &[String]) {
+    if items.is_empty() {
+        return;
+    }
+    out.push_str("    ");
+    out.push_str(key);
+    out.push_str(":\n");
+    for item in items {
+        out.push_str("      - ");
+        out.push_str(&yaml_scalar(item));
+        out.push('\n');
+    }
+}
+
+fn push_yaml_check_field(out: &mut String, first: &mut bool, key: &str, val: &str) {
+    if *first {
+        out.push_str("  - ");
+        *first = false;
+    } else {
+        out.push_str("    ");
+    }
+    out.push_str(key);
+    out.push_str(": ");
+    out.push_str(val);
+    out.push('\n');
+}
+
+fn write_yaml_checks(out: &mut String, checks: &[FitnessCheck]) {
+    if checks.is_empty() {
+        return;
+    }
+    out.push_str("checks:\n");
+    for check in checks {
+        let mut first = true;
+
+        if let Some(id) = check.id() {
+            push_yaml_check_field(out, &mut first, "id", &yaml_scalar(id));
+        }
+        push_yaml_check_field(out, &mut first, "kind", check.kind().as_str());
+
+        match check {
+            FitnessCheck::ForbidPattern {
+                pattern,
+                paths,
+                exclude,
+                message,
+                severity,
+                allow_empty,
+                allow_inline_ignore,
+                ..
+            } => {
+                push_yaml_check_field(out, &mut first, "pattern", &yaml_scalar(pattern));
+                write_yaml_indented_list(out, "paths", paths);
+                write_yaml_indented_list(out, "exclude", exclude);
+                if let Some(msg) = message {
+                    push_yaml_check_field(out, &mut first, "message", &yaml_scalar(msg));
+                }
+                if *severity != CheckSeverity::Error {
+                    push_yaml_check_field(out, &mut first, "severity", severity.as_str());
+                }
+                if *allow_empty {
+                    push_yaml_check_field(out, &mut first, "allow_empty", "true");
+                }
+                if !*allow_inline_ignore {
+                    push_yaml_check_field(out, &mut first, "allow_inline_ignore", "false");
+                }
+            }
+            FitnessCheck::RequirePattern {
+                pattern,
+                paths,
+                exclude,
+                message,
+                severity,
+                scope,
+                ..
+            } => {
+                push_yaml_check_field(out, &mut first, "pattern", &yaml_scalar(pattern));
+                write_yaml_indented_list(out, "paths", paths);
+                write_yaml_indented_list(out, "exclude", exclude);
+                if let Some(msg) = message {
+                    push_yaml_check_field(out, &mut first, "message", &yaml_scalar(msg));
+                }
+                if *severity != CheckSeverity::Error {
+                    push_yaml_check_field(out, &mut first, "severity", severity.as_str());
+                }
+                if *scope != PatternScope::AnyFile {
+                    push_yaml_check_field(out, &mut first, "scope", scope.as_str());
+                }
+            }
+            FitnessCheck::ForbidFiles {
+                paths,
+                exclude,
+                message,
+                severity,
+                ..
+            }
+            | FitnessCheck::RequireFiles {
+                paths,
+                exclude,
+                message,
+                severity,
+                ..
+            } => {
+                write_yaml_indented_list(out, "paths", paths);
+                write_yaml_indented_list(out, "exclude", exclude);
+                if let Some(msg) = message {
+                    push_yaml_check_field(out, &mut first, "message", &yaml_scalar(msg));
+                }
+                if *severity != CheckSeverity::Error {
+                    push_yaml_check_field(out, &mut first, "severity", severity.as_str());
+                }
+            }
+        }
+    }
+}
+
 fn yaml_scalar(value: &str) -> String {
     let needs_quote = value.is_empty()
         || value.starts_with([' ', '-', '?', ':', '#', '&', '*', '!', '|', '>', '\'', '"', '%', '@', '`', '[', '{'])
@@ -191,6 +311,8 @@ fn yaml_scalar(value: &str) -> String {
         || value.contains(": ")
         || value.contains(" #")
         || value.contains('\n')
+        || value.contains('\\')
+        || value.contains('"')
         || matches!(
             value.to_ascii_lowercase().as_str(),
             "true" | "false" | "null" | "yes" | "no" | "on" | "off" | "~"
@@ -231,6 +353,8 @@ pub struct CreateAdrRequest {
     pub summary: Option<String>,
     #[serde(default)]
     pub applies_to: Vec<String>,
+    #[serde(default)]
+    pub checks: Vec<FitnessCheck>,
     #[serde(default)]
     pub deciders: Vec<String>,
     #[serde(default)]
@@ -343,6 +467,7 @@ pub fn create_adr(
         updated: None,
         summary: req.summary.clone(),
         applies_to: req.applies_to.clone(),
+        checks: req.checks.clone(),
         deciders: req.deciders.clone(),
         tags: req.tags.clone(),
         supersedes: req.supersedes.clone(),

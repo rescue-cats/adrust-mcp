@@ -3,11 +3,19 @@ id: ADR-0002
 title: Strict ADR Frontmatter Schema and MADR Format
 status: accepted
 date: "2026-12-25"
+updated: "2026-12-28"
 summary: Enforce strict YAML frontmatter (deny_unknown_fields), YYYY-MM-DD dates, filename/ID alignment, and complete MADR core sections on accepted/superseded ADRs.
 applies_to:
   - crates/adrust-core/src/model.rs
   - crates/adrust-core/src/parser.rs
   - crates/adrust-core/src/linter.rs
+checks:
+  - id: strict-frontmatter-serde
+    kind: require_pattern
+    pattern: "deny_unknown_fields"
+    paths:
+      - crates/adrust-core/src/model.rs
+    message: "Frontmatter schema must enforce serde deny_unknown_fields (ADR-0002)"
 deciders:
   - adrust-mcp maintainers
 tags:
@@ -18,6 +26,7 @@ tags:
 relates_to:
   - ADR-0003
   - ADR-0010
+  - ADR-0011
 ---
 
 # Strict ADR Frontmatter Schema and MADR Format

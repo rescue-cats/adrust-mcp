@@ -3,10 +3,18 @@ id: ADR-0009
 title: MCP Token Economy and Progressive Disclosure
 status: accepted
 date: "2026-12-25"
+updated: "2026-12-28"
 summary: Use progressive disclosure on get_adr (frontmatter + Decision Outcome default, batch ids<=20, full_text=true single body), paginated lists, subgraph filters, and minified MCP JSON.
 applies_to:
   - crates/adrust-core/src/graph.rs
   - crates/adrust-mcp/src/mcp/**
+checks:
+  - id: no-pretty-json-in-mcp
+    kind: forbid_pattern
+    pattern: "serde_json::to_string_pretty"
+    paths:
+      - crates/adrust-mcp/src/mcp/**
+    message: "MCP responses must emit compact minified JSON rather than pretty-printed JSON (ADR-0009)"
 deciders:
   - adrust-mcp maintainers
 tags:
@@ -20,6 +28,7 @@ relates_to:
   - ADR-0004
   - ADR-0005
   - ADR-0010
+  - ADR-0011
 ---
 
 # MCP Token Economy and Progressive Disclosure

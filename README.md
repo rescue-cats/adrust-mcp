@@ -2,17 +2,18 @@
 
 An MCP server, strict ADR linter, relationship graph engine, hybrid search indexer, and proactive anti-drift hook runner for **Antigravity CLI**, **Claude Code**, **Gemini CLI**, and **Codex**, written in Rust 1.100+ (edition 2024).
 
-Architecture decisions for this repository are dogfooded in [docs/adrs/](docs/adrs/) (`ADR-0001`–`ADR-0010`) and configured via [adrust.toml](adrust.toml).
+Architecture decisions for this repository are dogfooded in [docs/adrs/](docs/adrs/) (`ADR-0001`–`ADR-0011`) and configured via [adrust.toml](adrust.toml).
 
 ## Core Goals & Capabilities
 
 1. **Prevent Architectural Drift**
-   - **Strict YAML Frontmatter & MADR Linter:** Enforces `id`, `title`, `status`, `date`, optional `summary` (TL;DR) and `applies_to` (repo-relative path globs), rejects unknown keys (`deny_unknown_fields`), validates `YYYY-MM-DD` dates (`updated >= date`), filename/ID alignment, planned-vs-active bidirectional supersession symmetry, cycles, and complete MADR sections on `accepted`/`superseded` ADRs.
+   - **Strict YAML Frontmatter & MADR Linter:** Enforces `id`, `title`, `status`, `date`, optional `summary` (TL;DR), `applies_to` (repo-relative path globs), and declarative `checks` rules, rejects unknown keys (`deny_unknown_fields`), validates `YYYY-MM-DD` dates (`updated >= date`), filename/ID alignment, planned-vs-active bidirectional supersession symmetry, cycles, and complete MADR sections on `accepted`/`superseded` ADRs.
+   - **Declarative Architectural Fitness Checks & Hard CI Gate (`adrust-mcp verify` / MCP `verify_adrs`):** Enforces zero-shell-execution `forbid_pattern`, `require_pattern` (`any_file` | `all_files`), `forbid_files`, and `require_files` invariants declared in ADR frontmatter alongside dead `applies_to` glob detection (respecting `.gitignore`, supporting inline `adrust-allow: ADR-XXXX[/check-id]` suppressions, ADR-scoped `--diff`, and `human|json|sarif` CI output).
    - **Proactive Anti-Drift Hooks:**
      - `SessionStart`: injects a strictly token-capped brief (`session_start_max_chars = 1500`) of active accepted ADRs for planning-time awareness.
-     - `PreToolUse` / `BeforeTool`: non-blocking Just-in-Time reminders when editing code matching an accepted ADR's `applies_to` glob, debounced per session with automatic re-reminder every 15 tool calls to defeat long-session context rot.
-     - `PostToolUse` / `AfterTool` + blocking `Stop` / `AfterAgent`: fail-closed ADR validation catching uncommitted edits, unpushed commits, and session-touched ADRs with zero loop auto-allow.
-   - **Diff-Aware Compliance:** `adrust-mcp check --diff` and MCP `get_relevant_adrs_for_diff` deterministically match changed git paths against accepted ADRs via `applies_to` globs + SQLite FTS5.
+     - `PreToolUse` / `BeforeTool`: non-blocking Just-in-Time reminders (including active declarative check summaries) when editing code matching an accepted ADR's `applies_to` glob, debounced per session with automatic re-reminder every 15 tool calls to defeat long-session context rot.
+     - `PostToolUse` / `AfterTool` + blocking `Stop` / `AfterAgent`: fail-closed ADR validation catching uncommitted edits, unpushed commits, session-touched ADRs, and opt-in `verify_on_stop = true` fitness verification with zero loop auto-allow.
+   - **Diff-Aware Discovery:** `adrust-mcp check --diff` and MCP `get_relevant_adrs_for_diff` deterministically match changed git paths against accepted ADRs via `applies_to` globs + SQLite FTS5.
 2. **Token Economy Without Losing Quality**
    - **Progressive Disclosure (`get_adr`):** Defaults to frontmatter + `Decision Outcome` + `available_sections` (no duplicated body/YAML); supports targeted `sections: [...]`, `full_text: true` (single Markdown body), and batch `ids: [...]` (up to 20).
    - **Bounded Queries & Compact Wire Format:** Paginated `list_adrs`/`search_adrs` (opt-in `include_sections`), depth/root/edge-filtered `get_adr_graph`, and minified MCP JSON omitting `null`/empty fields with repo-relative paths.
@@ -28,6 +29,21 @@ Architecture decisions for this repository are dogfooded in [docs/adrs/](docs/ad
 | **Thinking tokens** | 4,381 | **816** | **-81.4%** |
 | **Cache read tokens** | 216,746 | **27,871** | **-87.1%** |
 | **Total tokens** | **78,508** | **23,822** | **-69.7%** |
+
+### Verified 60-ADR / 510-File Drift Verification Benchmark (3-Trial Medians)
+
+Auditing 60 ADRs (254 KB; 48 `accepted`, 6 `superseded`, 6 `proposed`; 136 declarative checks) across 510 source files with 7 seeded ground-truth violations (`forbid_pattern`, `require_pattern`, `forbid_files`, `require_files`, outside-`applies_to` boundary leak, dead `applies_to` glob, `.gitignore`, and `allow_inline_ignore: true/false`). All 9 runs (`n = 3` per arm, `agy`, Gemini Neon Medium) achieved **7/7 recall and 100% precision**.
+
+| Metric | Baseline (file/grep, no scripts) | Baseline (shell + Python, no MCP) | With `adrust-mcp` (`verify_adrs`) | vs file/grep | vs shell+Python |
+| :--- | ---: | ---: | ---: | :--- | :--- |
+| **Wall-clock time** | 74.8s | 71.9s | **24.9s** | **3.00x faster** (-66.6%) | **2.88x faster** (-65.3%) |
+| **LLM round-trips** | 9 | 8 | **3** | **-66.7%** | **-62.5%** |
+| **Input tokens** | 73,177 | 37,186 | **20,279** | **-72.3%** | **-45.5%** |
+| **Output tokens** | 7,620 | 7,015 | **2,620** | **-65.6%** | **-62.7%** |
+| **Thinking tokens** | 4,167 | 1,903 | **1,180** | **-71.7%** | **-38.0%** |
+| **Cache read tokens** | 283,182 | 148,724 | **26,371** | **-90.7%** | **-82.3%** |
+| **Total tokens (`in + out`)** | **80,797** | **44,201** | **23,016** | **-71.5%** | **-47.9%** |
+| **Total context (`in + cache`)** | 359,394 | 185,910 | **46,638** | **-87.0%** | **-74.9%** |
 
 ---
 
@@ -55,6 +71,7 @@ source ~/.bashrc
 adrust-mcp --version
 adrust-mcp setup --agent antigravity
 adrust-mcp lint
+adrust-mcp verify --deny-warnings
 adrust-mcp check --diff
 adrust-mcp graph --format mermaid
 ```

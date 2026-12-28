@@ -3,9 +3,29 @@ id: ADR-0007
 title: Prefer Concrete Types and Plain Functions Over Macros and Generics
 status: accepted
 date: "2026-12-25"
+updated: "2026-12-28"
 summary: Prefer concrete types, closed enums, and plain functions over custom macros, unnecessary generics, thiserror, clap derive, tokio macros, and rmcp macros.
 applies_to:
   - crates/**/*.rs
+checks:
+  - id: no-custom-macro-rules
+    kind: forbid_pattern
+    pattern: "\\bmacro_rules!"
+    message: "Do not define custom macro_rules! macros in workspace crates (ADR-0007)"
+    allow_inline_ignore: false
+  - id: no-thiserror-dep
+    kind: forbid_pattern
+    pattern: "\\bthiserror\\b"
+    paths:
+      - Cargo.toml
+      - crates/*/Cargo.toml
+    message: "Write explicit concrete error enums instead of depending on thiserror (ADR-0007)"
+    allow_inline_ignore: false
+  - id: no-rmcp-tool-macros
+    kind: forbid_pattern
+    pattern: "^\\s*#\\[tool(_router)?\\b"
+    message: "Dispatch rmcp ServerHandler explicitly with match instead of #[tool]/#[tool_router] macros (ADR-0007)"
+    allow_inline_ignore: false
 deciders:
   - adrust-mcp maintainers
 tags:
@@ -18,6 +38,7 @@ depends_on:
 relates_to:
   - ADR-0001
   - ADR-0005
+  - ADR-0011
 ---
 
 # Prefer Concrete Types and Plain Functions Over Macros and Generics

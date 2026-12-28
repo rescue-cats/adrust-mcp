@@ -14,6 +14,7 @@ pub mod linter;
 pub mod model;
 pub mod parser;
 pub mod store;
+pub mod verify;
 
 pub fn version() -> &'static str {
     env!("CARGO_PKG_VERSION")
@@ -29,6 +30,7 @@ mod tests {
     use crate::model::AdrStatus;
     use crate::parser::load_project_adrs;
     use crate::store::{ProjectStore, SearchFilter};
+    use crate::verify::{VerifyOptions, verify_project};
     use std::path::PathBuf;
     use tempfile::TempDir;
 
@@ -55,7 +57,23 @@ mod tests {
             "dogfood ADRs must have 0 warnings:\n{}",
             report.format_human()
         );
-        assert_eq!(report.adr_count, 10);
+        assert_eq!(report.adr_count, 11);
+
+        let verify_report = verify_project(&project, &VerifyOptions::default()).expect("verify dogfood adrs");
+        assert_eq!(
+            verify_report.error_count,
+            0,
+            "dogfood ADRs must pass fitness verification with 0 errors:\n{}",
+            verify_report.format_human()
+        );
+        assert_eq!(
+            verify_report.warning_count,
+            0,
+            "dogfood ADRs must pass fitness verification with 0 warnings:\n{}",
+            verify_report.format_human()
+        );
+        assert_eq!(verify_report.adrs_checked, 11);
+        assert!(verify_report.checks_evaluated >= 25);
 
         let loaded = load_project_adrs(&project).expect("load adrs");
         let graph = AdrGraph::build(&project.name, &loaded.documents);
@@ -65,7 +83,7 @@ mod tests {
 
         let mut store = ProjectStore::open_in_memory().expect("in-memory sqlite");
         let sync = store.sync_project(&project, &loaded).expect("sync");
-        assert_eq!(sync.total_adrs, 10);
+        assert_eq!(sync.total_adrs, 11);
 
         let search = store
             .search_fts(
@@ -189,5 +207,36 @@ mod tests {
 
         let after = lint_project(&project, &user_cfg).expect("lint after");
         assert_eq!(after.error_count, 0, "after fix:\n{}", after.format_human());
+    }
+
+    #[test]
+    fn linter_validates_declarative_fitness_checks_on_proposed_and_accepted_adrs() {
+        let dir = TempDir::new().expect("tempdir");
+        let adr_dir = dir.path().join("docs/adrs");
+        std::fs::create_dir_all(&adr_dir).expect("mkdir");
+
+        // Proposed ADR with invalid regex, non-kebab id, duplicate id, and missing paths/applies_to.
+        std::fs::write(
+            adr_dir.join("0001-bad-checks.md"),
+            "---\nid: ADR-0001\ntitle: Bad Checks\nstatus: proposed\ndate: \"2026-12-28\"\nchecks:\n  - id: BadId\n    kind: forbid_pattern\n    pattern: \"[unclosed\"\n  - id: dup-id\n    kind: require_files\n    paths: []\n  - id: dup-id\n    kind: forbid_files\n    paths:\n      - \"../escape.txt\"\n---\n\n# Bad Checks\n",
+        )
+        .expect("write");
+
+        let user_cfg = UserConfig::default();
+        let project = resolve_project(dir.path(), &user_cfg).expect("resolve");
+        let report = lint_project(&project, &user_cfg).expect("lint");
+
+        assert!(report.has_errors(), "expected lint errors for invalid checks");
+        let adr019_count = report
+            .diagnostics
+            .iter()
+            .filter(|d| d.code == "ADR019")
+            .count();
+        assert!(
+            adr019_count >= 5,
+            "expected >=5 ADR019 diagnostics, got {}:\n{}",
+            adr019_count,
+            report.format_human()
+        );
     }
 }

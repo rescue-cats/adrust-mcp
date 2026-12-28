@@ -16,6 +16,11 @@ always_lint_all = false
 post_tool_feedback = true
 session_start_max_chars = 1500
 reminder_interval_calls = 15
+verify_on_stop = true
+
+[verify]
+dead_applies_to = "error"
+exclude = []
 
 [embeddings]
 enabled = false

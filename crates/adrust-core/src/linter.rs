@@ -3,9 +3,11 @@ use crate::constraints::validate_glob_pattern;
 use crate::error::AdrError;
 use crate::graph::{AdrGraph, EdgeKind};
 use crate::model::{
-    AdrDocument, AdrId, AdrRef, AdrStatus, LoadedProjectAdrs, NaiveDate, is_kebab_case,
+    AdrDocument, AdrId, AdrRef, AdrStatus, FitnessCheck, LoadedProjectAdrs, NaiveDate,
+    is_kebab_case,
 };
 use crate::parser::load_project_adrs;
+use regex::RegexBuilder;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -355,6 +357,9 @@ pub fn lint_loaded_adrs(
                 });
             }
         }
+
+        // Declarative fitness checks static validation across all ADRs (ADR-0011).
+        validate_fitness_checks(doc, &mut diagnostics);
 
         // Deciders non-empty entries.
         for decider in &fm.deciders {
@@ -746,6 +751,135 @@ pub fn lint_loaded_adrs(
         error_count,
         warning_count,
         diagnostics,
+    }
+}
+
+fn validate_fitness_checks(doc: &AdrDocument, diagnostics: &mut Vec<LintDiagnostic>) {
+    let fm = &doc.frontmatter;
+    let id_opt = Some(fm.id.clone());
+    let mut seen_ids: BTreeSet<String> = BTreeSet::new();
+
+    for (idx, check) in fm.checks.iter().enumerate() {
+        let label = check.effective_id(idx);
+
+        if let Some(raw_id) = check.id() {
+            if !is_kebab_case(raw_id) {
+                diagnostics.push(LintDiagnostic {
+                    code: "ADR019".to_string(),
+                    severity: Severity::Error,
+                    adr_id: id_opt.clone(),
+                    path: doc.path.clone(),
+                    line: Some(2),
+                    message: format!(
+                        "check id '{}' must be non-empty lowercase kebab-case",
+                        raw_id
+                    ),
+                });
+            } else if !seen_ids.insert(raw_id.to_string()) {
+                diagnostics.push(LintDiagnostic {
+                    code: "ADR019".to_string(),
+                    severity: Severity::Error,
+                    adr_id: id_opt.clone(),
+                    path: doc.path.clone(),
+                    line: Some(2),
+                    message: format!("duplicate check id '{}' in ADR {}", raw_id, fm.id),
+                });
+            }
+        }
+
+        if let Some(msg) = check.message()
+            && msg.trim().is_empty()
+        {
+            diagnostics.push(LintDiagnostic {
+                code: "ADR019".to_string(),
+                severity: Severity::Error,
+                adr_id: id_opt.clone(),
+                path: doc.path.clone(),
+                line: Some(2),
+                message: format!("check '{}' message must not be empty when specified", label),
+            });
+        }
+
+        for glob in check.paths() {
+            if let Err(err) = validate_glob_pattern(glob) {
+                diagnostics.push(LintDiagnostic {
+                    code: "ADR019".to_string(),
+                    severity: Severity::Error,
+                    adr_id: id_opt.clone(),
+                    path: doc.path.clone(),
+                    line: Some(2),
+                    message: format!("check '{}': invalid path glob: {}", label, err),
+                });
+            }
+        }
+
+        for glob in check.exclude() {
+            if let Err(err) = validate_glob_pattern(glob) {
+                diagnostics.push(LintDiagnostic {
+                    code: "ADR019".to_string(),
+                    severity: Severity::Error,
+                    adr_id: id_opt.clone(),
+                    path: doc.path.clone(),
+                    line: Some(2),
+                    message: format!("check '{}': invalid exclude glob: {}", label, err),
+                });
+            }
+        }
+
+        match check {
+            FitnessCheck::ForbidPattern { pattern, .. }
+            | FitnessCheck::RequirePattern { pattern, .. } => {
+                if pattern.trim().is_empty() {
+                    diagnostics.push(LintDiagnostic {
+                        code: "ADR019".to_string(),
+                        severity: Severity::Error,
+                        adr_id: id_opt.clone(),
+                        path: doc.path.clone(),
+                        line: Some(2),
+                        message: format!("check '{}' pattern must not be empty", label),
+                    });
+                } else if let Err(err) = RegexBuilder::new(pattern).multi_line(true).build() {
+                    diagnostics.push(LintDiagnostic {
+                        code: "ADR019".to_string(),
+                        severity: Severity::Error,
+                        adr_id: id_opt.clone(),
+                        path: doc.path.clone(),
+                        line: Some(2),
+                        message: format!("check '{}' has invalid regex '{}': {}", label, pattern, err),
+                    });
+                }
+
+                if check.effective_paths(&fm.applies_to).is_empty() {
+                    diagnostics.push(LintDiagnostic {
+                        code: "ADR019".to_string(),
+                        severity: Severity::Error,
+                        adr_id: id_opt.clone(),
+                        path: doc.path.clone(),
+                        line: Some(2),
+                        message: format!(
+                            "check '{}' has no 'paths' and ADR '{}' has empty 'applies_to'",
+                            label, fm.id
+                        ),
+                    });
+                }
+            }
+            FitnessCheck::ForbidFiles { paths, .. } | FitnessCheck::RequireFiles { paths, .. } => {
+                if paths.is_empty() {
+                    diagnostics.push(LintDiagnostic {
+                        code: "ADR019".to_string(),
+                        severity: Severity::Error,
+                        adr_id: id_opt.clone(),
+                        path: doc.path.clone(),
+                        line: Some(2),
+                        message: format!(
+                            "check '{}' ({}) requires at least one glob in 'paths'",
+                            label,
+                            check.kind().as_str()
+                        ),
+                    });
+                }
+            }
+        }
     }
 }
 

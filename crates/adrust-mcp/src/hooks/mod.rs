@@ -1,11 +1,14 @@
 use adrust_core::config::{
     ResolvedProject, UserConfig, cache_root_dir, project_hash_prefix,
 };
-use adrust_core::constraints::{adr_matches_path, format_session_start_brief};
+use adrust_core::constraints::{
+    adr_matches_path, collect_git_changed_paths, format_session_start_brief,
+};
 use adrust_core::error::AdrError;
 use adrust_core::linter::lint_project;
 use adrust_core::model::AdrStatus;
 use adrust_core::parser::load_project_adrs;
+use adrust_core::verify::{VerifyOptions, verify_project};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
@@ -484,6 +487,22 @@ fn run_pre_tool_hook(
                 doc.frontmatter.id,
                 doc.effective_summary()
             ));
+            if !doc.frontmatter.checks.is_empty() {
+                let summaries: Vec<String> = doc
+                    .frontmatter
+                    .checks
+                    .iter()
+                    .enumerate()
+                    .take(3)
+                    .map(|(i, c)| c.summary_line(i))
+                    .collect();
+                let extra = if doc.frontmatter.checks.len() > 3 {
+                    format!(" (+{} more)", doc.frontmatter.checks.len() - 3)
+                } else {
+                    String::new()
+                };
+                due_lines.push(format!("  checks: {}{}", summaries.join("; "), extra));
+            }
         }
     }
 
@@ -585,22 +604,52 @@ fn run_stop_hook(
     user_config: &UserConfig,
     force_all: bool,
 ) -> Result<HookOutcome, AdrError> {
-    if !should_run_stop_lint(project, force_all) {
-        return Ok(HookOutcome {
-            exit_code: 0,
-            stdout_json: "{}".to_string(),
-            stderr_text: None,
-        });
+    let mut block_reasons: Vec<String> = Vec::new();
+
+    if should_run_stop_lint(project, force_all) {
+        // Always validate the full project graph to catch broken reverse-links/supersessions.
+        let report = lint_project(project, user_config)?;
+        if report.has_errors() {
+            block_reasons.push(format!(
+                "ADR linter failed with {} error(s). Fix all ADR errors before completing the task:\n{}",
+                report.error_count,
+                report.format_human()
+            ));
+        }
     }
 
-    // Always validate the full project graph to catch broken reverse-links/supersessions.
-    let report = lint_project(project, user_config)?;
-    if report.has_errors() {
-        let reason = format!(
-            "ADR linter failed with {} error(s). Fix all ADR errors before completing the task:\n{}",
-            report.error_count,
-            report.format_human()
-        );
+    // Opt-in declarative fitness check gate on Stop (ADR-0011).
+    if project.config.hooks.verify_on_stop {
+        let inside_git = is_inside_git_repo(&project.root);
+        let changed = if inside_git && !force_all {
+            collect_git_changed_paths(&project.root, None)?
+        } else {
+            Vec::new()
+        };
+        let adr_touched = has_adr_touched_marker(project);
+        let should_verify = force_all || !inside_git || !changed.is_empty() || adr_touched;
+
+        if should_verify {
+            let use_diff = !force_all && inside_git && !changed.is_empty();
+            let opts = VerifyOptions {
+                diff_only: use_diff,
+                changed_paths: if use_diff { Some(changed) } else { None },
+                max_matches_per_check: Some(10),
+                ..VerifyOptions::default()
+            };
+            let vreport = verify_project(project, &opts)?;
+            if vreport.has_errors() {
+                block_reasons.push(format!(
+                    "ADR fitness verification failed with {} error(s). Resolve architectural drift before completing the task:\n{}",
+                    vreport.error_count,
+                    vreport.format_human()
+                ));
+            }
+        }
+    }
+
+    if !block_reasons.is_empty() {
+        let reason = block_reasons.join("\n\n");
         // Antigravity fails open on non-zero exit codes; it requires exit 0 + {"decision": "continue"} (ADR-0008).
         let (exit_code, decision_value) = match agent {
             AgentKind::Antigravity => (0, "continue"),

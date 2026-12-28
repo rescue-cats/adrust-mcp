@@ -15,6 +15,7 @@ use adrust_core::linter::{LintReport, Severity, lint_project};
 use adrust_core::model::{AdrDocument, AdrStatus};
 use adrust_core::parser::load_project_adrs;
 use adrust_core::store::{ProjectStore, SearchFilter, SearchHit, watch_adr_dir};
+use adrust_core::verify::{VerifyOptions, verify_project};
 use axum::Router;
 use axum::routing::any_service;
 use rmcp::handler::server::ServerHandler;
@@ -227,6 +228,22 @@ impl AdrMcpServer {
                     }
                 }),
             ),
+            make_tool(
+                "verify_adrs",
+                "Enforce declarative architectural fitness checks and dead applies_to globs across the workspace or git diff.",
+                json!({
+                    "type": "object",
+                    "properties": {
+                        "project": { "type": "string" },
+                        "diff_only": { "type": "boolean", "default": false },
+                        "base_ref": { "type": "string" },
+                        "ids": { "type": "array", "items": { "type": "string" } },
+                        "include_proposed": { "type": "boolean", "default": false },
+                        "max_matches_per_check": { "type": "integer", "minimum": 1, "maximum": 100, "default": 10 },
+                        "format": { "type": "string", "enum": ["json", "human", "sarif"], "default": "json" }
+                    }
+                }),
+            ),
         ];
 
         if !self.read_only {
@@ -243,6 +260,7 @@ impl AdrMcpServer {
                             "status": { "type": "string", "enum": ["proposed", "accepted", "rejected", "deprecated", "superseded"] },
                             "summary": { "type": "string" },
                             "applies_to": { "type": "array", "items": { "type": "string" } },
+                            "checks": { "type": "array", "items": { "type": "object" } },
                             "deciders": { "type": "array", "items": { "type": "string" } },
                             "tags": { "type": "array", "items": { "type": "string" } },
                             "supersedes": { "type": "array", "items": { "type": "string" } },
@@ -349,6 +367,7 @@ impl AdrMcpServer {
             "get_relevant_adrs_for_diff" => {
                 self.handle_get_relevant_adrs_for_diff(project_arg, args)
             }
+            "verify_adrs" => self.handle_verify_adrs(project_arg, args),
 
             "get_supersession_chain" => {
                 let Some(id) = args.get("id").and_then(Value::as_str) else {
@@ -1241,6 +1260,75 @@ impl AdrMcpServer {
         insert_non_empty_strings(&mut resp, "changed_paths", &changed_paths);
         resp.insert("relevant_adrs".to_string(), json!(matches));
         Ok(tool_ok_json(&Value::Object(resp)))
+    }
+
+    fn handle_verify_adrs(
+        &self,
+        project_arg: Option<&str>,
+        args: &JsonObject,
+    ) -> Result<CallToolResult, McpError> {
+        let project = match self.resolve_target_project(project_arg) {
+            Ok(p) => p,
+            Err(e) => return Ok(tool_err(&e.to_string())),
+        };
+        let base_ref = args
+            .get("base_ref")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string);
+        let diff_only = args
+            .get("diff_only")
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+            || base_ref.is_some();
+        let adr_ids: Vec<String> = args
+            .get("ids")
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(ToString::to_string)
+                    .collect()
+            })
+            .unwrap_or_default();
+        let include_proposed = args
+            .get("include_proposed")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let max_matches = args
+            .get("max_matches_per_check")
+            .and_then(Value::as_u64)
+            .map(|v| (v as usize).clamp(1, 100))
+            .unwrap_or(10);
+
+        let opts = VerifyOptions {
+            diff_only,
+            base_ref,
+            changed_paths: None,
+            adr_ids,
+            include_proposed,
+            max_matches_per_check: Some(max_matches),
+        };
+        let report = match verify_project(&project, &opts) {
+            Ok(r) => r,
+            Err(e) => return Ok(tool_err(&e.to_string())),
+        };
+
+        let fmt = args
+            .get("format")
+            .and_then(Value::as_str)
+            .unwrap_or("json");
+        match fmt {
+            "human" => Ok(tool_ok_text(report.format_human())),
+            "sarif" => Ok(tool_ok_text(report.format_sarif())),
+            _ => {
+                let val = serde_json::to_value(&report).unwrap_or(Value::Null);
+                Ok(tool_ok_json(&val))
+            }
+        }
     }
 }
 
