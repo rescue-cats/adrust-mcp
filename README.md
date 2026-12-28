@@ -102,7 +102,7 @@ docker run --rm -u "$(id -u):$(id -g)" -v "$PWD:/workspace" -w /workspace \
   adrust-mcp:latest setup --agent antigravity --docker adrust-mcp:latest
 ```
 
-## Agent Support Status (`v1.0.0`)
+## Agent Support Status (`v1.1.0`)
 
 - **Antigravity CLI (`--agent antigravity` / `agy`):** Live-verified end-to-end (workspace plugin `.agents/plugins/adrust-mcp/`, MCP tools/resources/prompts, `SessionStart`, `PreToolUse`, `PostToolUse`, blocking `Stop`).
 - **Claude Code (`--agent claude`), Gemini CLI (`--agent gemini`), Codex (`--agent codex`):** Verified via synthetic hook/config contract test suites.
