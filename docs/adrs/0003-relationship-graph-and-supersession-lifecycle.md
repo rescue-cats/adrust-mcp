@@ -3,11 +3,19 @@ id: ADR-0003
 title: Relationship Graph and Supersession Lifecycle
 status: accepted
 date: "2026-12-25"
+updated: "2026-12-28"
 summary: Model typed frontmatter + inline Markdown links in petgraph with planned-vs-active supersession symmetry, cycle checks, deterministic --fix, and JSON/Mermaid/DOT export.
 applies_to:
   - crates/adrust-core/src/graph.rs
   - crates/adrust-core/src/linter.rs
   - crates/adrust-core/src/fixer.rs
+checks:
+  - id: petgraph-engine
+    kind: require_pattern
+    pattern: "petgraph"
+    paths:
+      - crates/adrust-core/src/graph.rs
+    message: "Relationship graph must be backed by petgraph (ADR-0003)"
 deciders:
   - adrust-mcp maintainers
 tags:

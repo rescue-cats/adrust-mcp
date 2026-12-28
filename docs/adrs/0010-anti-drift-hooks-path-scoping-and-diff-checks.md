@@ -3,6 +3,7 @@ id: ADR-0010
 title: Anti-Drift Path Scoping, SessionStart Briefs, JIT PreToolUse Hooks, and Diff Checks
 status: accepted
 date: "2026-12-25"
+updated: "2026-12-28"
 summary: Add summary and applies_to globs to frontmatter, token-capped SessionStart briefs, debounced JIT PreToolUse reminders (re-reminding every 15 calls), diff-aware ADR matching, and SQLite/path hardening.
 applies_to:
   - crates/adrust-core/src/constraints.rs
@@ -10,6 +11,13 @@ applies_to:
   - crates/adrust-core/src/author.rs
   - crates/adrust-mcp/src/hooks/**
   - crates/adrust-mcp/src/mcp/**
+checks:
+  - id: path-containment-check
+    kind: require_pattern
+    pattern: "ensure_within_adr_dir"
+    paths:
+      - crates/adrust-core/src/author.rs
+    message: "ADR authoring must enforce strict path/symlink containment via ensure_within_adr_dir (ADR-0010)"
 deciders:
   - adrust-mcp maintainers
 tags:
@@ -27,6 +35,7 @@ relates_to:
   - ADR-0006
   - ADR-0008
   - ADR-0009
+  - ADR-0011
 ---
 
 # Anti-Drift Path Scoping, SessionStart Briefs, JIT PreToolUse Hooks, and Diff Checks

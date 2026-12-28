@@ -128,6 +128,8 @@ pub struct HooksConfig {
     pub session_start_max_chars: usize,
     #[serde(default = "default_reminder_interval_calls")]
     pub reminder_interval_calls: usize,
+    #[serde(default)]
+    pub verify_on_stop: bool,
 }
 
 impl Default for HooksConfig {
@@ -137,8 +139,26 @@ impl Default for HooksConfig {
             post_tool_feedback: true,
             session_start_max_chars: default_session_start_max_chars(),
             reminder_interval_calls: default_reminder_interval_calls(),
+            verify_on_stop: false,
         }
     }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DeadAppliesToPolicy {
+    #[default]
+    Error,
+    Warning,
+    Off,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VerifyConfig {
+    #[serde(default)]
+    pub dead_applies_to: DeadAppliesToPolicy,
+    #[serde(default)]
+    pub exclude: Vec<String>,
 }
 
 fn default_session_start_max_chars() -> usize {
@@ -198,6 +218,8 @@ pub struct ProjectConfig {
     pub lint: LintConfig,
     #[serde(default)]
     pub hooks: HooksConfig,
+    #[serde(default)]
+    pub verify: VerifyConfig,
     #[serde(default)]
     pub embeddings: EmbeddingsConfig,
 }

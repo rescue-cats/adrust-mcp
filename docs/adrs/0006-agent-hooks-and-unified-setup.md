@@ -3,6 +3,7 @@ id: ADR-0006
 title: Agent Hooks and Unified Setup for Claude Code, Gemini CLI, and Codex
 status: accepted
 date: "2026-12-25"
+updated: "2026-12-28"
 summary: Provide unified non-destructive setup and offline hooks (blocking Stop exit 2 + optional PostToolUse) across Claude Code, Gemini CLI, and Codex with zero loop bypass.
 applies_to:
   - crates/adrust-mcp/src/hooks/**
@@ -26,6 +27,7 @@ relates_to:
   - ADR-0005
   - ADR-0008
   - ADR-0010
+  - ADR-0011
 ---
 
 # Agent Hooks and Unified Setup for Claude Code, Gemini CLI, and Codex

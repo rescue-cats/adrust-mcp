@@ -61,7 +61,7 @@ RUN mkdir -p crates/adrust-core/src crates/adrust-mcp/src \
 
 # Test stage: runs clippy and the full test suite inside the container
 FROM deps-test AS test
-COPY adrust.toml ./
+COPY adrust.toml Dockerfile .dockerignore .gitignore ./
 COPY crates/ crates/
 COPY docs/ docs/
 COPY tests/ tests/

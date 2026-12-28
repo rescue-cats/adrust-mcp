@@ -15,6 +15,7 @@ use adrust_core::linter::{LintReport, Severity, lint_project};
 use adrust_core::model::{AdrDocument, AdrStatus};
 use adrust_core::parser::load_project_adrs;
 use adrust_core::store::{ProjectStore, SearchFilter, SearchHit, watch_adr_dir};
+use adrust_core::verify::{VerifyOptions, verify_project};
 use axum::Router;
 use axum::routing::any_service;
 use rmcp::handler::server::ServerHandler;
@@ -227,6 +228,22 @@ impl AdrMcpServer {
                     }
                 }),
             ),
+            make_tool(
+                "verify_adrs",
+                "Enforce declarative architectural fitness checks and dead applies_to globs across the workspace or git diff.",
+                json!({
+                    "type": "object",
+                    "properties": {
+                        "project": { "type": "string" },
+                        "diff_only": { "type": "boolean", "default": false },
+                        "base_ref": { "type": "string" },
+                        "ids": { "type": "array", "items": { "type": "string" } },
+                        "include_proposed": { "type": "boolean", "default": false },
+                        "max_matches_per_check": { "type": "integer", "minimum": 1, "maximum": 100, "default": 10 },
+                        "format": { "type": "string", "enum": ["json", "human", "sarif"], "default": "json" }
+                    }
+                }),
+            ),
         ];
 
         if !self.read_only {
@@ -243,6 +260,26 @@ impl AdrMcpServer {
                             "status": { "type": "string", "enum": ["proposed", "accepted", "rejected", "deprecated", "superseded"] },
                             "summary": { "type": "string" },
                             "applies_to": { "type": "array", "items": { "type": "string" } },
+                            "checks": {
+                                "type": "array",
+                                "description": "Declarative architectural fitness checks enforced by verify_adrs / CI (ADR-0011).",
+                                "items": {
+                                    "type": "object",
+                                    "required": ["kind"],
+                                    "properties": {
+                                        "kind": { "type": "string", "enum": ["forbid_pattern", "require_pattern", "forbid_files", "require_files"] },
+                                        "id": { "type": "string" },
+                                        "pattern": { "type": "string", "description": "Regex for forbid_pattern / require_pattern" },
+                                        "paths": { "type": "array", "items": { "type": "string" }, "description": "Repo-relative globs (defaults to applies_to)" },
+                                        "exclude": { "type": "array", "items": { "type": "string" } },
+                                        "scope": { "type": "string", "enum": ["any_file", "all_files"], "description": "For require_pattern (default any_file)" },
+                                        "severity": { "type": "string", "enum": ["error", "warning"] },
+                                        "message": { "type": "string" },
+                                        "allow_empty": { "type": "boolean" },
+                                        "allow_inline_ignore": { "type": "boolean", "description": "Allow `adrust-allow: ADR-XXXX[/check-id]` (default true)" }
+                                    }
+                                }
+                            },
                             "deciders": { "type": "array", "items": { "type": "string" } },
                             "tags": { "type": "array", "items": { "type": "string" } },
                             "supersedes": { "type": "array", "items": { "type": "string" } },
@@ -267,7 +304,10 @@ impl AdrMcpServer {
                             "project": { "type": "string" },
                             "target_ids": { "type": "array", "items": { "type": "string" } },
                             "existing_new_id": { "type": "string" },
-                            "new_adr": { "type": "object" }
+                            "new_adr": {
+                                "type": "object",
+                                "description": "Same fields as create_adr (title, status, summary, applies_to, checks, deciders, tags, context, considered_options, decision, consequences_positive, consequences_negative)."
+                            }
                         }
                     }),
                 ),
@@ -349,6 +389,7 @@ impl AdrMcpServer {
             "get_relevant_adrs_for_diff" => {
                 self.handle_get_relevant_adrs_for_diff(project_arg, args)
             }
+            "verify_adrs" => self.handle_verify_adrs(project_arg, args),
 
             "get_supersession_chain" => {
                 let Some(id) = args.get("id").and_then(Value::as_str) else {
@@ -1242,6 +1283,80 @@ impl AdrMcpServer {
         resp.insert("relevant_adrs".to_string(), json!(matches));
         Ok(tool_ok_json(&Value::Object(resp)))
     }
+
+    fn handle_verify_adrs(
+        &self,
+        project_arg: Option<&str>,
+        args: &JsonObject,
+    ) -> Result<CallToolResult, McpError> {
+        let project = match self.resolve_target_project(project_arg) {
+            Ok(p) => p,
+            Err(e) => return Ok(tool_err(&e.to_string())),
+        };
+        let base_ref = args
+            .get("base_ref")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string);
+        let diff_only = args
+            .get("diff_only")
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+            || base_ref.is_some();
+        let adr_ids: Vec<String> = args
+            .get("ids")
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(ToString::to_string)
+                    .collect()
+            })
+            .unwrap_or_default();
+        let include_proposed = args
+            .get("include_proposed")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let max_matches = args
+            .get("max_matches_per_check")
+            .and_then(Value::as_u64)
+            .map(|v| (v as usize).clamp(1, 100))
+            .unwrap_or(10);
+
+        let opts = VerifyOptions {
+            diff_only,
+            base_ref,
+            changed_paths: None,
+            adr_ids,
+            include_proposed,
+            max_matches_per_check: Some(max_matches),
+        };
+        let report = match verify_project(&project, &opts) {
+            Ok(r) => r,
+            Err(e) => return Ok(tool_err(&e.to_string())),
+        };
+
+        let fmt = args
+            .get("format")
+            .and_then(Value::as_str)
+            .unwrap_or("json");
+        match fmt {
+            "human" => Ok(tool_ok_text(report.format_human())),
+            "sarif" => Ok(tool_ok_text(report.format_sarif())),
+            _ => {
+                let mut val = serde_json::to_value(&report).unwrap_or(Value::Null);
+                if report.findings.is_empty()
+                    && let Some(obj) = val.as_object_mut()
+                {
+                    obj.remove("changed_paths");
+                }
+                Ok(tool_ok_json(&val))
+            }
+        }
+    }
 }
 
 impl ServerHandler for AdrMcpServer {
@@ -1253,7 +1368,7 @@ impl ServerHandler for AdrMcpServer {
             .build();
         let mut info = InitializeResult::new(capabilities)
             .with_instructions(
-                "adrust-mcp indexes, searches, graphs, validates, and authors strict MADR ADRs scoped per project. Use get_adr (returns frontmatter + Decision Outcome by default; pass sections or full_text=true for more).",
+                "adrust-mcp indexes, searches, graphs, validates, verifies, and authors strict MADR ADRs scoped per project. Use get_adr (returns frontmatter + Decision Outcome by default; pass sections or full_text=true for more) and verify_adrs to enforce declarative fitness checks.",
             );
         info.server_info = Implementation::new("adrust-mcp", adrust_core::version());
         info
@@ -1481,8 +1596,8 @@ impl ServerHandler for AdrMcpServer {
                     "Draft a new Architecture Decision Record in project '{}' for topic: '{}'.\n\
                      1. Call `search_adrs` to check existing ADRs and prior art related to this topic.\n\
                      2. Call `list_adrs` with status `accepted` to verify compatibility with active constraints.\n\
-                     3. Use `create_adr` with strict YAML frontmatter and complete MADR sections (`Context and Problem Statement`, `Considered Options`, `Decision Outcome`, `Consequences`), wiring `depends_on` / `relates_to` links.\n\
-                     4. Finish by running `lint_adrs` to confirm 0 errors and 0 warnings.",
+                     3. Use `create_adr` with strict YAML frontmatter (`summary`, `applies_to` globs, and declarative `checks` using `forbid_pattern`/`require_pattern`/`forbid_files`/`require_files` for any invariant verifiable statically) and complete MADR sections (`Context and Problem Statement`, `Considered Options`, `Decision Outcome`, `Consequences`), wiring `depends_on` / `relates_to` links.\n\
+                     4. Finish by running `lint_adrs` and `verify_adrs` (with `include_proposed: true` if still proposed) to confirm 0 errors and 0 warnings.",
                     self.default_project.name, topic
                 )
             }
@@ -1495,8 +1610,8 @@ impl ServerHandler for AdrMcpServer {
                     "Supersede {} in project '{}':\n\
                      1. Call `get_adr` for {} and `get_supersession_chain` to confirm it is not already superseded.\n\
                      2. Call `get_impact_analysis` for {} to inspect dependent and related ADRs.\n\
-                     3. Call `supersede_adr` to create the replacement ADR (use status `proposed` for review or `accepted` once finalized so {} atomically transitions to `superseded`).\n\
-                     4. Run `lint_adrs` to verify full-graph consistency.",
+                     3. Call `supersede_adr` to create the replacement ADR, carrying forward or replacing `applies_to` and declarative `checks` as appropriate (use status `proposed` for review or `accepted` once finalized so {} atomically transitions to `superseded`).\n\
+                     4. Run `lint_adrs` and `verify_adrs` to verify full-graph and fitness-check consistency.",
                     adr_id, self.default_project.name, adr_id, adr_id, adr_id
                 )
             }
@@ -1508,8 +1623,8 @@ impl ServerHandler for AdrMcpServer {
                 format!(
                     "Review {} in project '{}':\n\
                      1. Call `get_adr` with `full_text: true` for {} and `lint_adrs` across the project.\n\
-                     2. Call `get_supersession_chain` and `get_impact_analysis` for {}.\n\
-                     3. Verify the rationale, considered options, consequences, and consistency with active accepted ADRs.",
+                     2. Call `get_supersession_chain`, `get_impact_analysis`, and `verify_adrs` (`ids: [\"{}\"]`, `include_proposed: true`) to audit any declared fitness checks against the codebase.\n\
+                     3. Verify the rationale, considered options, consequences, `applies_to` scope, and consistency with active accepted ADRs.",
                     adr_id, self.default_project.name, adr_id, adr_id
                 )
             }

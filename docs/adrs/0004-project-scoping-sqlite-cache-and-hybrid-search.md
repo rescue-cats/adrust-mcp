@@ -3,11 +3,27 @@ id: ADR-0004
 title: Project Scoping, SQLite Cache, and Hybrid Search
 status: accepted
 date: "2026-12-25"
+updated: "2026-12-28"
 summary: Enforce strict per-project isolation with rebuildable SQLite FTS5 caches (~/.cache/adrust/) and opt-in OpenAI-compatible/Ollama embeddings fused via pure-Rust cosine + RRF.
 applies_to:
   - crates/adrust-core/src/config.rs
   - crates/adrust-core/src/store.rs
   - crates/adrust-core/src/embeddings.rs
+checks:
+  - id: sqlite-busy-timeout
+    kind: require_pattern
+    pattern: "busy_timeout"
+    paths:
+      - crates/adrust-core/src/store.rs
+    message: "SQLite connections must configure PRAGMA busy_timeout for concurrent serve + hook access (ADR-0004, ADR-0010)"
+  - id: no-embeddings-in-hooks-or-linter
+    kind: forbid_pattern
+    pattern: "EmbeddingClient"
+    paths:
+      - crates/adrust-core/src/linter.rs
+      - crates/adrust-mcp/src/hooks/**
+    message: "Linter and hooks must remain 100% offline and never invoke embedding endpoints (ADR-0004)"
+    allow_inline_ignore: false
 deciders:
   - adrust-mcp maintainers
 tags:

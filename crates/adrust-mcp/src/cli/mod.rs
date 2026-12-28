@@ -17,6 +17,7 @@ use adrust_core::linter::lint_project;
 use adrust_core::model::AdrStatus;
 use adrust_core::parser::load_project_adrs;
 use adrust_core::store::{ProjectStore, SearchFilter};
+use adrust_core::verify::{VerifyOptions, verify_project};
 use clap::{Arg, ArgAction, ArgMatches, Command};
 use std::io::Read;
 use std::net::SocketAddr;
@@ -165,6 +166,48 @@ pub fn build_cli() -> Command {
                     Arg::new("json")
                         .long("json")
                         .action(ArgAction::SetTrue),
+                ),
+        )
+        .subcommand(
+            Command::new("verify")
+                .about("Enforce declarative architectural fitness checks and dead applies_to globs (CI gate)")
+                .arg(Arg::new("project").long("project").value_name("NAME"))
+                .arg(
+                    Arg::new("diff")
+                        .long("diff")
+                        .action(ArgAction::SetTrue)
+                        .help("ADR-scoped full evaluation for ADRs touched by git working tree + unpushed commits"),
+                )
+                .arg(
+                    Arg::new("base")
+                        .long("base")
+                        .value_name("GIT_REF")
+                        .help("Compare git diff against an explicit base ref (e.g. origin/main); implies --diff"),
+                )
+                .arg(
+                    Arg::new("id")
+                        .long("id")
+                        .action(ArgAction::Append)
+                        .value_name("ADR-ID")
+                        .help("Verify only the specified ADR ID(s)"),
+                )
+                .arg(
+                    Arg::new("include-proposed")
+                        .long("include-proposed")
+                        .action(ArgAction::SetTrue)
+                        .help("Also evaluate checks on proposed ADRs"),
+                )
+                .arg(
+                    Arg::new("deny-warnings")
+                        .long("deny-warnings")
+                        .action(ArgAction::SetTrue)
+                        .help("Exit non-zero if any warnings are reported"),
+                )
+                .arg(
+                    Arg::new("format")
+                        .long("format")
+                        .default_value("human")
+                        .value_name("human|json|sarif"),
                 ),
         )
         .subcommand(
@@ -582,6 +625,37 @@ async fn execute_inner(matches: ArgMatches) -> Result<i32, AdrError> {
                 }
             }
             Ok(0)
+        }
+
+        "verify" => {
+            let proj = pick_project(sub_matches, &default_project, &user_config)?;
+            let base_ref = sub_matches.get_one::<String>("base").cloned();
+            let diff_only = sub_matches.get_flag("diff") || base_ref.is_some();
+            let deny_warnings = sub_matches.get_flag("deny-warnings");
+            let opts = VerifyOptions {
+                diff_only,
+                base_ref,
+                changed_paths: None,
+                adr_ids: collect_many(sub_matches, "id"),
+                include_proposed: sub_matches.get_flag("include-proposed"),
+                max_matches_per_check: None,
+            };
+            let report = verify_project(&proj, &opts)?;
+            let fmt = sub_matches
+                .get_one::<String>("format")
+                .map(String::as_str)
+                .unwrap_or("human");
+            let output = match fmt {
+                "json" => report.format_json(),
+                "sarif" => report.format_sarif(),
+                _ => report.format_human(),
+            };
+            println!("{}", output);
+            Ok(if report.has_failures(deny_warnings) {
+                1
+            } else {
+                0
+            })
         }
 
         "index" => {

@@ -3,11 +3,31 @@ id: ADR-0001
 title: Workspace Packaging and Rust 1.100+ Toolchain
 status: accepted
 date: "2026-12-25"
+updated: "2026-12-28"
 summary: Single adrust-mcp binary in a two-crate Rust 1.100+ workspace (adrust-core + adrust-mcp), built and tested strictly in multi-stage Docker containers.
 applies_to:
   - Cargo.toml
   - Dockerfile
   - crates/*/Cargo.toml
+checks:
+  - id: require-docker-files
+    kind: require_files
+    paths:
+      - Dockerfile
+      - .dockerignore
+    message: "Repository must provide Dockerfile and .dockerignore for containerized builds (ADR-0001)"
+  - id: non-root-docker-user
+    kind: require_pattern
+    pattern: "^USER\\s+"
+    paths:
+      - Dockerfile
+    message: "Final Docker runtime stage must drop privileges with a non-root USER (ADR-0001)"
+  - id: rust-edition-2024
+    kind: require_pattern
+    pattern: "edition\\s*=\\s*\"2024\""
+    paths:
+      - Cargo.toml
+    message: "Workspace must target Rust edition 2024 (ADR-0001)"
 deciders:
   - adrust-mcp maintainers
 tags:

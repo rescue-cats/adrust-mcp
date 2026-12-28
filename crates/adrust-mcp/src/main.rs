@@ -351,11 +351,11 @@ mod tests {
             ))
             .expect("list_adrs page");
         let v_list: serde_json::Value = serde_json::from_str(&extract_text(&r_list)).expect("json");
-        assert_eq!(v_list["total_count"], 10);
+        assert_eq!(v_list["total_count"], 11);
         assert_eq!(v_list["count"], 3);
         assert_eq!(v_list["has_more"], true);
-        assert!(v_list["adrs"][0].get("updated").is_none());
         assert!(v_list["adrs"][0].get("supersedes").is_none());
+        assert!(v_list["adrs"][0].get("superseded_by").is_none());
 
         // 6. search_adrs with include_sections defaults to limit<=10 and attaches requested section.
         let r_search = rt
@@ -400,8 +400,19 @@ mod tests {
             .expect("lint_adrs");
         let v_lint: serde_json::Value = serde_json::from_str(&extract_text(&r_lint)).expect("json");
         assert_eq!(v_lint["ok"], true);
-        assert_eq!(v_lint["adr_count"], 10);
+        assert_eq!(v_lint["adr_count"], 11);
         assert!(v_lint.get("diagnostics").is_none());
+
+        // 8b. verify_adrs dogfood verification passes with 0 errors and 0 warnings.
+        let r_verify = rt
+            .block_on(server.call_tool_for_test("verify_adrs", json_args(serde_json::json!({}))))
+            .expect("verify_adrs");
+        let v_verify: serde_json::Value =
+            serde_json::from_str(&extract_text(&r_verify)).expect("json");
+        assert_eq!(v_verify["error_count"], 0);
+        assert_eq!(v_verify["warning_count"], 0);
+        assert_eq!(v_verify["adrs_checked"], 11);
+        assert!(v_verify.get("findings").is_none());
 
         // 9. get_active_constraints filtered by path matches applies_to globs (e.g. store.rs -> ADR-0004, ADR-0007, ADR-0010).
         let r_cons = rt
@@ -519,5 +530,317 @@ mod tests {
         assert!(j4["reason"].as_str().expect("reason").contains("ADR-0001"));
 
         clear_hook_state(&project);
+    }
+
+    #[test]
+    fn verify_on_stop_blocks_on_fitness_violation_and_pre_tool_mentions_checks() {
+        let dir = TempDir::new().expect("tempdir");
+        fs::write(
+            dir.path().join("adrust.toml"),
+            "[project]\nname = \"demo\"\nadr_dir = \"docs/adrs\"\n[hooks]\nverify_on_stop = true\n",
+        )
+        .expect("toml");
+        fs::create_dir_all(dir.path().join("src")).expect("mkdir src");
+        fs::write(
+            dir.path().join("src/lib.rs"),
+            "pub fn bad() { todo!(); }\n",
+        )
+        .expect("write src");
+
+        let adr_dir = dir.path().join("docs/adrs");
+        fs::create_dir_all(&adr_dir).expect("mkdir adrs");
+        fs::write(
+            adr_dir.join("0001-no-todo.md"),
+            "---\nid: ADR-0001\ntitle: No Todo\nstatus: accepted\ndate: \"2026-12-28\"\nsummary: Forbid todo macros in src.\napplies_to:\n  - src/**/*.rs\nchecks:\n  - id: no-todo\n    kind: forbid_pattern\n    pattern: 'todo!'\n    paths:\n      - src/**/*.rs\n      - crates/**/*.rs\n    exclude:\n      - crates/legacy/**\n    message: \"Remove todo! before finishing\"\n---\n\n# No Todo\n\n## Context and Problem Statement\n\nCtx.\n\n## Decision Outcome\n\nDec.\n\n## Consequences\n\nCons.\n",
+        )
+        .expect("write adr");
+
+        let user_cfg = UserConfig::default();
+        let project = resolve_project(dir.path(), &user_cfg).expect("resolve");
+        clear_hook_state(&project);
+
+        // PreToolUse reminder includes declarative check summary for applies_to path.
+        let pre_payload = serde_json::json!({
+            "conversationId": "conv-verify",
+            "toolCall": {
+                "name": "edit_file",
+                "args": { "Path": dir.path().join("src/lib.rs").to_string_lossy() }
+            }
+        })
+        .to_string();
+        let pre = run_hook(
+            AgentKind::Antigravity,
+            HookEvent::PreTool,
+            &project,
+            &user_cfg,
+            false,
+            &pre_payload,
+        )
+        .expect("pre");
+        let pre_json: serde_json::Value = serde_json::from_str(&pre.stdout_json).expect("pre json");
+        let pre_reason = pre_json["reason"].as_str().expect("reason");
+        assert!(pre_reason.contains("no-todo"), "pre reminder:\n{}", pre_reason);
+
+        // PreToolUse also fires on a path outside applies_to that matches a check's `paths` (boundary enforcement).
+        let pre_boundary_payload = serde_json::json!({
+            "conversationId": "conv-boundary",
+            "toolCall": {
+                "name": "edit_file",
+                "args": { "Path": dir.path().join("crates/api/handler.rs").to_string_lossy() }
+            }
+        })
+        .to_string();
+        let pre_boundary = run_hook(
+            AgentKind::Antigravity,
+            HookEvent::PreTool,
+            &project,
+            &user_cfg,
+            false,
+            &pre_boundary_payload,
+        )
+        .expect("pre boundary");
+        let boundary_json: serde_json::Value =
+            serde_json::from_str(&pre_boundary.stdout_json).expect("boundary json");
+        assert!(
+            boundary_json["reason"]
+                .as_str()
+                .expect("boundary reason")
+                .contains("no-todo")
+        );
+
+        // Excluded check path outside applies_to stays silent.
+        let pre_excluded_payload = serde_json::json!({
+            "conversationId": "conv-excluded",
+            "toolCall": {
+                "name": "edit_file",
+                "args": { "Path": dir.path().join("crates/legacy/old.rs").to_string_lossy() }
+            }
+        })
+        .to_string();
+        let pre_excluded = run_hook(
+            AgentKind::Antigravity,
+            HookEvent::PreTool,
+            &project,
+            &user_cfg,
+            false,
+            &pre_excluded_payload,
+        )
+        .expect("pre excluded");
+        assert_eq!(pre_excluded.stdout_json, "{}");
+
+        // Stop hook blocks Antigravity with exit 0 + decision="continue" and Claude with exit 2 + decision="block".
+        let stop_agy = run_hook(
+            AgentKind::Antigravity,
+            HookEvent::Stop,
+            &project,
+            &user_cfg,
+            false,
+            "{}",
+        )
+        .expect("stop agy");
+        assert_eq!(stop_agy.exit_code, 0);
+        let agy_json: serde_json::Value =
+            serde_json::from_str(&stop_agy.stdout_json).expect("agy json");
+        assert_eq!(agy_json["decision"], "continue");
+        assert!(agy_json["reason"].as_str().expect("reason").contains("ADR-0001/no-todo"));
+
+        let stop_claude = run_hook(
+            AgentKind::Claude,
+            HookEvent::Stop,
+            &project,
+            &user_cfg,
+            false,
+            "{}",
+        )
+        .expect("stop claude");
+        assert_eq!(stop_claude.exit_code, 2);
+        let claude_json: serde_json::Value =
+            serde_json::from_str(&stop_claude.stdout_json).expect("claude json");
+        assert_eq!(claude_json["decision"], "block");
+
+        // Fix the violation -> Stop passes cleanly!
+        fs::write(dir.path().join("src/lib.rs"), "pub fn good() -> i32 { 42 }\n").expect("fix src");
+        let stop_ok = run_hook(
+            AgentKind::Antigravity,
+            HookEvent::Stop,
+            &project,
+            &user_cfg,
+            false,
+            "{}",
+        )
+        .expect("stop ok");
+        assert_eq!(stop_ok.exit_code, 0);
+        assert_eq!(stop_ok.stdout_json, "{}");
+
+        clear_hook_state(&project);
+    }
+
+    #[test]
+    fn verify_adrs_mcp_caps_matches_and_cli_exit_codes_and_git_clean_stop_skip() {
+        let dir = TempDir::new().expect("tempdir");
+        let root = dir.path();
+
+        // Initialize git repo so we test clean-tree skip + dirty-tree blocking on Stop.
+        let run_git = |args: &[&str]| {
+            let out = Command::new("git")
+                .arg("-C")
+                .arg(root)
+                .args(args)
+                .output()
+                .expect("git");
+            assert!(
+                out.status.success(),
+                "git {:?} failed: {}",
+                args,
+                String::from_utf8_lossy(&out.stderr)
+            );
+        };
+        run_git(&["init"]);
+        run_git(&["config", "user.email", "test@example.com"]);
+        run_git(&["config", "user.name", "Test"]);
+
+        fs::write(
+            root.join("adrust.toml"),
+            "[project]\nname = \"gate\"\nadr_dir = \"docs/adrs\"\n[hooks]\nverify_on_stop = true\n",
+        )
+        .expect("toml");
+        fs::create_dir_all(root.join("src")).expect("mkdir src");
+        fs::write(root.join("src/clean.rs"), "pub fn ok() -> i32 { 1 }\n").expect("clean");
+        fs::create_dir_all(root.join("docs/adrs")).expect("mkdir adrs");
+        fs::write(
+            root.join("docs/adrs/0001-no-bad.md"),
+            "---\nid: ADR-0001\ntitle: No Bad\nstatus: accepted\ndate: \"2026-12-28\"\nsummary: Forbid BAD_CALL in src.\napplies_to:\n  - src/**/*.rs\nchecks:\n  - id: no-bad-call\n    kind: forbid_pattern\n    pattern: \"BAD_CALL\"\n  - id: warn-empty\n    kind: forbid_pattern\n    pattern: \"NOOP\"\n    paths:\n      - empty_dir/**/*.rs\n---\n\n# No Bad\n\n## Context and Problem Statement\n\nCtx.\n\n## Decision Outcome\n\nDec.\n\n## Consequences\n\nCons.\n",
+        )
+        .expect("adr1");
+        fs::write(
+            root.join("docs/adrs/0002-draft.md"),
+            "---\nid: ADR-0002\ntitle: Draft Rule\nstatus: proposed\ndate: \"2026-12-28\"\napplies_to:\n  - src/**/*.rs\nchecks:\n  - id: draft-forbid-ok\n    kind: forbid_pattern\n    pattern: \"pub fn ok\"\n---\n\n# Draft Rule\n",
+        )
+        .expect("adr2");
+
+        run_git(&["add", "."]);
+        run_git(&["commit", "-m", "initial clean state"]);
+
+        let user_cfg = UserConfig::default();
+        let project = resolve_project(root, &user_cfg).expect("resolve");
+        clear_adr_touched(&project);
+
+        // 1. Clean git working tree: verify_on_stop skips cleanly with exit 0 + `{}`.
+        let clean_stop = run_hook(
+            AgentKind::Antigravity,
+            HookEvent::Stop,
+            &project,
+            &user_cfg,
+            false,
+            "{}",
+        )
+        .expect("clean stop");
+        assert_eq!(clean_stop.exit_code, 0);
+        assert_eq!(clean_stop.stdout_json, "{}");
+
+        // 2. CLI verify exit codes: 1 warning without --deny-warnings => exit 0; with --deny-warnings => exit 1.
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("rt");
+        let root_str = root.to_string_lossy().to_string();
+        let m_warn_ok = crate::cli::build_cli()
+            .try_get_matches_from(["adrust-mcp", "--root", &root_str, "verify"])
+            .expect("parse verify");
+        assert_eq!(rt.block_on(crate::cli::execute(m_warn_ok)), 0);
+
+        let m_warn_deny = crate::cli::build_cli()
+            .try_get_matches_from([
+                "adrust-mcp",
+                "--root",
+                &root_str,
+                "verify",
+                "--deny-warnings",
+            ])
+            .expect("parse verify deny");
+        assert_eq!(rt.block_on(crate::cli::execute(m_warn_deny)), 1);
+
+        // 3. Introduce 12 violations -> MCP verify_adrs caps at max_matches_per_check=3 while reporting total_matches=12.
+        let many_bad = (0..12)
+            .map(|i| format!("let v{} = BAD_CALL();", i))
+            .collect::<Vec<String>>()
+            .join("\n");
+        fs::write(root.join("src/clean.rs"), format!("{}\n", many_bad)).expect("write many bad");
+
+        let server = AdrMcpServer::new(project.clone(), user_cfg.clone(), true);
+        let r_capped = rt
+            .block_on(server.call_tool_for_test(
+                "verify_adrs",
+                json_args(serde_json::json!({
+                    "ids": ["ADR-0001"],
+                    "max_matches_per_check": 3
+                })),
+            ))
+            .expect("verify_adrs capped");
+        let v_capped: serde_json::Value =
+            serde_json::from_str(&extract_text(&r_capped)).expect("json");
+        let bad_finding = v_capped["findings"]
+            .as_array()
+            .expect("findings")
+            .iter()
+            .find(|f| f["rule_id"] == "ADR-0001/no-bad-call")
+            .expect("no-bad-call finding");
+        assert_eq!(bad_finding["total_matches"], 12);
+        assert_eq!(bad_finding["locations"].as_array().map(Vec::len), Some(3));
+
+        // 4. MCP include_proposed evaluates ADR-0002 when requested, and format="sarif" returns SARIF 2.1.0.
+        let r_prop = rt
+            .block_on(server.call_tool_for_test(
+                "verify_adrs",
+                json_args(serde_json::json!({
+                    "ids": ["ADR-0002"],
+                    "include_proposed": true,
+                    "format": "sarif"
+                })),
+            ))
+            .expect("verify_adrs proposed sarif");
+        let v_sarif: serde_json::Value =
+            serde_json::from_str(&extract_text(&r_prop)).expect("sarif json");
+        assert_eq!(v_sarif["version"], "2.1.0");
+
+        // 5. CLI verify with errors returns exit 1, and dirty git working tree blocks Stop hook!
+        let m_err = crate::cli::build_cli()
+            .try_get_matches_from(["adrust-mcp", "--root", &root_str, "verify", "--diff"])
+            .expect("parse verify diff");
+        assert_eq!(rt.block_on(crate::cli::execute(m_err)), 1);
+
+        let dirty_stop = run_hook(
+            AgentKind::Antigravity,
+            HookEvent::Stop,
+            &project,
+            &user_cfg,
+            false,
+            "{}",
+        )
+        .expect("dirty stop");
+        let dirty_json: serde_json::Value =
+            serde_json::from_str(&dirty_stop.stdout_json).expect("dirty json");
+        assert_eq!(dirty_json["decision"], "continue");
+        assert!(dirty_json["reason"].as_str().expect("reason").contains("ADR-0001/no-bad-call"));
+
+        // 6. Clean diff_only verify_adrs omits changed_paths in compact MCP JSON.
+        fs::write(root.join("src/clean.rs"), "pub fn ok() -> i32 { 2 }\n").expect("clean edit");
+        let r_clean_diff = rt
+            .block_on(server.call_tool_for_test(
+                "verify_adrs",
+                json_args(serde_json::json!({
+                    "ids": ["ADR-0002"],
+                    "diff_only": true
+                })),
+            ))
+            .expect("verify_adrs clean diff");
+        let v_clean_diff: serde_json::Value =
+            serde_json::from_str(&extract_text(&r_clean_diff)).expect("clean diff json");
+        assert_eq!(v_clean_diff["error_count"], 0);
+        assert!(
+            v_clean_diff.get("changed_paths").is_none(),
+            "expected changed_paths omitted on clean pass, got: {}",
+            v_clean_diff
+        );
     }
 }

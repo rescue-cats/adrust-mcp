@@ -313,7 +313,231 @@ pub fn slugify(title: &str) -> String {
     }
 }
 
-/// Strict ADR YAML frontmatter schema (ADR-0002).
+/// Severity level for a declarative architectural fitness check (ADR-0011).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CheckSeverity {
+    #[default]
+    Error,
+    Warning,
+}
+
+impl CheckSeverity {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            CheckSeverity::Error => "error",
+            CheckSeverity::Warning => "warning",
+        }
+    }
+}
+
+/// Scope for `require_pattern` checks across multiple matched files (ADR-0011).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PatternScope {
+    #[default]
+    AnyFile,
+    AllFiles,
+}
+
+impl PatternScope {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            PatternScope::AnyFile => "any_file",
+            PatternScope::AllFiles => "all_files",
+        }
+    }
+}
+
+/// Discriminator for declarative architectural fitness checks (ADR-0011).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CheckKind {
+    ForbidPattern,
+    RequirePattern,
+    ForbidFiles,
+    RequireFiles,
+}
+
+impl CheckKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            CheckKind::ForbidPattern => "forbid_pattern",
+            CheckKind::RequirePattern => "require_pattern",
+            CheckKind::ForbidFiles => "forbid_files",
+            CheckKind::RequireFiles => "require_files",
+        }
+    }
+}
+
+fn default_allow_inline_ignore() -> bool {
+    true
+}
+
+fn is_true(v: &bool) -> bool {
+    *v
+}
+
+fn is_false(v: &bool) -> bool {
+    !*v
+}
+
+fn is_default_severity(s: &CheckSeverity) -> bool {
+    *s == CheckSeverity::Error
+}
+
+fn is_default_scope(s: &PatternScope) -> bool {
+    *s == PatternScope::AnyFile
+}
+
+/// Declarative, offline architectural fitness check declared in ADR frontmatter (ADR-0011).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum FitnessCheck {
+    ForbidPattern {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        id: Option<String>,
+        pattern: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        paths: Vec<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        exclude: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        message: Option<String>,
+        #[serde(default, skip_serializing_if = "is_default_severity")]
+        severity: CheckSeverity,
+        #[serde(default, skip_serializing_if = "is_false")]
+        allow_empty: bool,
+        #[serde(default = "default_allow_inline_ignore", skip_serializing_if = "is_true")]
+        allow_inline_ignore: bool,
+    },
+    RequirePattern {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        id: Option<String>,
+        pattern: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        paths: Vec<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        exclude: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        message: Option<String>,
+        #[serde(default, skip_serializing_if = "is_default_severity")]
+        severity: CheckSeverity,
+        #[serde(default, skip_serializing_if = "is_default_scope")]
+        scope: PatternScope,
+    },
+    ForbidFiles {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        id: Option<String>,
+        paths: Vec<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        exclude: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        message: Option<String>,
+        #[serde(default, skip_serializing_if = "is_default_severity")]
+        severity: CheckSeverity,
+    },
+    RequireFiles {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        id: Option<String>,
+        paths: Vec<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        exclude: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        message: Option<String>,
+        #[serde(default, skip_serializing_if = "is_default_severity")]
+        severity: CheckSeverity,
+    },
+}
+
+impl FitnessCheck {
+    pub fn kind(&self) -> CheckKind {
+        match self {
+            FitnessCheck::ForbidPattern { .. } => CheckKind::ForbidPattern,
+            FitnessCheck::RequirePattern { .. } => CheckKind::RequirePattern,
+            FitnessCheck::ForbidFiles { .. } => CheckKind::ForbidFiles,
+            FitnessCheck::RequireFiles { .. } => CheckKind::RequireFiles,
+        }
+    }
+
+    pub fn id(&self) -> Option<&str> {
+        match self {
+            FitnessCheck::ForbidPattern { id, .. }
+            | FitnessCheck::RequirePattern { id, .. }
+            | FitnessCheck::ForbidFiles { id, .. }
+            | FitnessCheck::RequireFiles { id, .. } => id.as_deref(),
+        }
+    }
+
+    pub fn effective_id(&self, index: usize) -> String {
+        match self.id() {
+            Some(id) if !id.trim().is_empty() => id.trim().to_string(),
+            _ => format!("check-{}", index + 1),
+        }
+    }
+
+    pub fn paths(&self) -> &[String] {
+        match self {
+            FitnessCheck::ForbidPattern { paths, .. }
+            | FitnessCheck::RequirePattern { paths, .. }
+            | FitnessCheck::ForbidFiles { paths, .. }
+            | FitnessCheck::RequireFiles { paths, .. } => paths,
+        }
+    }
+
+    pub fn effective_paths<'a>(&'a self, adr_applies_to: &'a [String]) -> &'a [String] {
+        match self {
+            FitnessCheck::ForbidPattern { paths, .. }
+            | FitnessCheck::RequirePattern { paths, .. } => {
+                if paths.is_empty() {
+                    adr_applies_to
+                } else {
+                    paths
+                }
+            }
+            FitnessCheck::ForbidFiles { paths, .. }
+            | FitnessCheck::RequireFiles { paths, .. } => paths,
+        }
+    }
+
+    pub fn exclude(&self) -> &[String] {
+        match self {
+            FitnessCheck::ForbidPattern { exclude, .. }
+            | FitnessCheck::RequirePattern { exclude, .. }
+            | FitnessCheck::ForbidFiles { exclude, .. }
+            | FitnessCheck::RequireFiles { exclude, .. } => exclude,
+        }
+    }
+
+    pub fn message(&self) -> Option<&str> {
+        match self {
+            FitnessCheck::ForbidPattern { message, .. }
+            | FitnessCheck::RequirePattern { message, .. }
+            | FitnessCheck::ForbidFiles { message, .. }
+            | FitnessCheck::RequireFiles { message, .. } => message.as_deref(),
+        }
+    }
+
+    pub fn severity(&self) -> CheckSeverity {
+        match self {
+            FitnessCheck::ForbidPattern { severity, .. }
+            | FitnessCheck::RequirePattern { severity, .. }
+            | FitnessCheck::ForbidFiles { severity, .. }
+            | FitnessCheck::RequireFiles { severity, .. } => *severity,
+        }
+    }
+
+    pub fn summary_line(&self, index: usize) -> String {
+        let cid = self.effective_id(index);
+        if let Some(msg) = self.message() {
+            format!("{} ({}): {}", cid, self.kind().as_str(), msg.trim())
+        } else {
+            format!("{} ({})", cid, self.kind().as_str())
+        }
+    }
+}
+
+/// Strict ADR YAML frontmatter schema (ADR-0002, ADR-0010, ADR-0011).
 /// Unknown top-level keys are strictly rejected via `deny_unknown_fields`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -328,6 +552,8 @@ pub struct Frontmatter {
     pub summary: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub applies_to: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub checks: Vec<FitnessCheck>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub deciders: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -474,5 +700,36 @@ supercedes:
 "#;
         let parsed: Result<Frontmatter, _> = yaml_serde::from_str(yaml);
         assert!(parsed.is_err());
+    }
+
+    #[test]
+    fn rejects_unknown_fields_inside_fitness_check_variants() {
+        // `scope` is only valid on `require_pattern`, never on `forbid_pattern`.
+        let bad_yaml = r#"
+id: ADR-0001
+title: Bad Check Field
+status: proposed
+date: "2026-12-28"
+checks:
+  - kind: forbid_pattern
+    pattern: "todo!"
+    scope: all_files
+"#;
+        let parsed: Result<Frontmatter, _> = yaml_serde::from_str(bad_yaml);
+        assert!(parsed.is_err(), "scope must be rejected on forbid_pattern");
+
+        // `pattern` is not valid on `require_files`.
+        let bad_files_yaml = r#"
+id: ADR-0001
+title: Bad Files Check Field
+status: proposed
+date: "2026-12-28"
+checks:
+  - kind: require_files
+    paths: ["Dockerfile"]
+    pattern: "FROM"
+"#;
+        let parsed_files: Result<Frontmatter, _> = yaml_serde::from_str(bad_files_yaml);
+        assert!(parsed_files.is_err(), "pattern must be rejected on require_files");
     }
 }

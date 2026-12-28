@@ -3,9 +3,17 @@ id: ADR-0008
 title: Antigravity CLI Native Hooks and MCP Integration
 status: accepted
 date: "2026-12-25"
+updated: "2026-12-28"
 summary: Support Antigravity CLI natively via .agents/plugins/adrust-mcp/ workspace plugins (plugin.json + mcp_config.json + hooks.json) and exit-0 decision=continue Stop protojson.
 applies_to:
   - crates/adrust-mcp/src/hooks/**
+checks:
+  - id: antigravity-continue-contract
+    kind: require_pattern
+    pattern: "\"continue\""
+    paths:
+      - crates/adrust-mcp/src/hooks/mod.rs
+    message: "Antigravity Stop hook must emit exit-0 decision=\"continue\" protojson to block reliably (ADR-0008)"
 deciders:
   - adrust-mcp maintainers
 tags:

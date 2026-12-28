@@ -57,4 +57,5 @@ jobs:
           fi
           ./dist/adrust-mcp --version
           ./dist/adrust-mcp lint
+          ./dist/adrust-mcp verify --deny-warnings
           ./dist/adrust-mcp check --path crates/adrust-core/src/store.rs
